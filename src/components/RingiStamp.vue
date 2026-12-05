@@ -1,13 +1,21 @@
 <script setup>
+import { computed } from 'vue';
 /**
  * Authentic Japanese Vermilion Hanko Stamp (承認印) with spring-drop stamp animation!
  * Used on the Kairan / Ringi deploy gate ("We made bureaucracy's stamp the deploy gate").
  */
-defineProps({
+const props = defineProps({
   stamped: { type: Boolean, default: false },
   dateText: { type: String, default: '2026.12.05' },
   approver: { type: String, default: '町役場 課長' },
 });
+
+const shortApprover = computed(() =>
+  String(props.approver || '課長')
+    .replace(/[（(].*$/, '')
+    .trim()
+    .slice(0, 6)
+);
 </script>
 
 <template>
@@ -18,7 +26,7 @@ defineProps({
         <div v-if="stamped" class="hanko-seal" aria-label="承認 Approved">
           <span class="seal-top">承認</span>
           <span class="seal-date">{{ dateText }}</span>
-          <span class="seal-name">{{ approver.slice(0, 6) }}</span>
+          <span class="seal-name">{{ shortApprover }}</span>
         </div>
         <div v-else class="hanko-empty">未押印</div>
       </Transition>

@@ -308,17 +308,17 @@ export async function compileCivicSpec({
   }
 
   const live = await tryLiveLLM(
-    `Compile a civic-spec.json for MachiBox (a Japanese municipal Mac Mini PWA + SQLite runtime).
+    `Compile metadata for a civic-spec.json in MachiBox (a Japanese town hall Mac Mini PWA + SQLite runtime for Sakura Town / さくら町).
 ONLY masked schema metadata is provided:
 ${JSON.stringify({ schemaSummary, problemText, answers, theme, brainCitations: replaySpec.gbrainCitations })}
 
 Return JSON with keys:
-- titleJa (string)
-- titleEn (string)
-- departmentJa (string)
-- departmentEn (string)
-- statusFieldLabel (string, Japanese label for operational status)
-- statusOptions (array of 3-4 Japanese status strings)`,
+- titleJa (string, e.g. "さくら町 避難行動要支援者名簿アプリ")
+- titleEn (string, e.g. "Sakura Town Evacuation-Assistance Roster")
+- departmentJa (string, e.g. "防災福祉課")
+- departmentEn (string, e.g. "Disaster & Welfare Division")
+- statusFieldLabel (string, Japanese label for resident/case field workflow status, e.g. "安否・避難状況")
+- statusOptions (array of 4 realistic Japanese municipal field workflow statuses — for evacuation/disaster use e.g. ["未確認", "支援向かい中", "避難完了", "要緊急支援"]; for road repair use ["受付済", "現場確認中", "修繕完了", "経過観察"]. NEVER use IT/software server statuses like 運用中, メンテナンス中, 停止中, 開発中!)`,
     forceReplay
   );
 
@@ -331,8 +331,16 @@ Return JSON with keys:
       departmentEn: live.json.departmentEn || replaySpec.departmentEn,
     };
     const st = merged.fields.find((f) => f.slug === 'evacuation_status');
-    if (st && live.json.statusFieldLabel) st.label = live.json.statusFieldLabel;
-    if (st && Array.isArray(live.json.statusOptions) && live.json.statusOptions.length >= 2) {
+    const badItStatus = /運用中|メンテナンス|停止中|開発中|稼働中/;
+    if (st && live.json.statusFieldLabel && !badItStatus.test(live.json.statusFieldLabel)) {
+      st.label = live.json.statusFieldLabel;
+    }
+    if (
+      st &&
+      Array.isArray(live.json.statusOptions) &&
+      live.json.statusOptions.length >= 2 &&
+      !live.json.statusOptions.some((o) => badItStatus.test(String(o)))
+    ) {
       st.options = live.json.statusOptions;
     }
     return { mode: 'live', provider: live.provider, spec: merged };
@@ -423,18 +431,17 @@ export async function planDay2Migration({ spec, requestText, forceReplay = false
 Current fields: ${JSON.stringify(spec.fields.map((f) => ({ slug: f.slug, label: f.label, type: f.type })))}
 Clerk request: "${text}"
 
-Design ONE safe additive schema change. Output ONLY valid JSON:
+Design ONE safe additive schema change for SQLite (ALWAYS store as TEXT column; for yes/no or choices use type "select" with clear Japanese options). Output ONLY valid JSON:
 {
   "field": {
     "slug": "lowercase_snake_case_ascii",
     "label": "Clear Japanese label (with short English if helpful)",
-    "type": "text | select | boolean | number | date",
-    "options": ["optional array if type is select"],
+    "type": "select | text | number | date",
+    "options": ["optional array of 2-4 Japanese options if type is select"],
     "pii": "none | sensitive_health",
     "publicVisibility": "public | clerk_only",
-    "defaultValue": "default string value for existing rows"
+    "defaultValue": "short Japanese default string for existing rows, e.g. 未確認"
   },
-  "sql": "ALTER TABLE records ADD COLUMN <slug> TEXT DEFAULT '<defaultValue>'",
   "ringiTitleJa": "Short Ringi approval title in Japanese",
   "ringiReasonJa": "Plain 1-sentence explanation for a 50+ manager",
   "ringiReasonEn": "Plain 1-sentence explanation in English"
@@ -442,8 +449,37 @@ Design ONE safe additive schema change. Output ONLY valid JSON:
     forceReplay
   );
 
-  if (live?.json?.field?.slug && live?.json?.sql) {
-    return { mode: 'live', provider: live.provider, plan: live.json };
+  if (live?.json?.field?.slug) {
+    const f = { ...live.json.field };
+    // Sanitize slug & ensure uniqueness
+    f.slug = String(f.slug).toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/^[^a-z]+/, 'col_').slice(0, 36);
+    if (!f.slug) f.slug = `custom_col_${Date.now().toString().slice(-3)}`;
+    if (spec.fields.some((existing) => existing.slug === f.slug)) {
+      f.slug = `${f.slug}_v${(spec.version || 1) + 1}`;
+    }
+    if (f.type === 'boolean') {
+      f.type = 'select';
+      f.options = f.options?.length ? f.options : ['未確認', '不要', '必要（介助あり）'];
+      f.defaultValue = '未確認';
+    }
+    if (!['text', 'select', 'number', 'date'].includes(f.type)) f.type = 'text';
+    if (!['none', 'sensitive_health'].includes(f.pii)) f.pii = 'none';
+    if (!['public', 'clerk_only'].includes(f.publicVisibility)) f.publicVisibility = 'clerk_only';
+    const defVal = String(f.defaultValue ?? '未確認').replace(/'/g, '');
+    f.defaultValue = defVal;
+    // Always synthesize strict safe SQLite DDL deterministically from validated slug!
+    const safeSql = `ALTER TABLE records ADD COLUMN ${f.slug} TEXT DEFAULT '${defVal}'`;
+    return {
+      mode: 'live',
+      provider: live.provider,
+      plan: {
+        field: f,
+        sql: safeSql,
+        ringiTitleJa: live.json.ringiTitleJa || `「${f.label}」項目の追加`,
+        ringiReasonJa: live.json.ringiReasonJa || '既存データを保持したまま新項目を安全に追加します。',
+        ringiReasonEn: live.json.ringiReasonEn || `Adds "${f.label}" safely via shadow-DB migration with zero data loss.`,
+      },
+    };
   }
 
   // Smart deterministic Replay parser (handles wheelchair, shelter, priority, allergy, or arbitrary request!)

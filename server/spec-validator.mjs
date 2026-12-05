@@ -64,7 +64,7 @@ export function validateMigrationSql(sql) {
   if (forbidden.test(s)) {
     return { valid: false, error: 'Migration SQL contains forbidden destructive/unsafe keywords' };
   }
-  const stmtPattern = /^ALTER\s+TABLE\s+records\s+ADD\s+COLUMN\s+[a-z][a-z0-9_]{0,40}\s+(TEXT|INTEGER|REAL)(\s+DEFAULT\s+('[^']*'|\d+))?;?$/i;
+  const stmtPattern = /^ALTER\s+TABLE\s+records\s+ADD\s+COLUMN\s+[a-z][a-z0-9_]{0,40}\s+(TEXT|INTEGER|REAL|BOOLEAN)(\s+DEFAULT\s+('[^']*'|\d+|true|false))?;?$/i;
   const statements = s.split(';').map((x) => x.trim()).filter(Boolean);
   if (statements.length === 0) return { valid: false, error: 'No SQL statements found' };
   for (const stmt of statements) {
@@ -80,7 +80,7 @@ export function maskValueByPolicy(value, field) {
   if (!str) return '';
   const vis = field.publicVisibility || 'clerk_only';
   if (vis === 'public') return str;
-  if (vis === 'clerk_only') return '•••• (職員専用 / Clerk Only)';
+  if (vis === 'clerk_only') return '🔒 職員専用';
   if (vis === 'district_only') {
     // Keep up to town/district level, mask house numbers
     const m = str.match(/^([^0-9０-９\-]+?町[^0-9０-９\-]{0,6}|[^0-9０-９\-]{2,10})/);

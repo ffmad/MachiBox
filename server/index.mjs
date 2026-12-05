@@ -33,7 +33,7 @@ import {
 } from './app-runtime.mjs';
 import { runRedTeamProbes } from './redteam.mjs';
 
-const PORT = Number(process.env.PORT || 3000);
+const PORT = Number(process.env.PORT || 3150);
 let runtimePublicUrl = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
 let forceReplayMode = false;
 
@@ -50,37 +50,42 @@ function detectLanIp() {
   return '127.0.0.1';
 }
 
-function detectTailscaleHttpsUrl() {
+function detectTailscaleHttpsUrl(boundPort = PORT) {
   try {
     const out = execFileSync('tailscale', ['status', '--json'], { timeout: 1500, encoding: 'utf8' });
     const status = JSON.parse(out);
     const dnsName = status?.Self?.DNSName?.replace(/\.$/, '');
     if (!dnsName) return null;
-    // Check if tailscale serve is active
     try {
       const serveOut = execFileSync('tailscale', ['serve', 'status'], { timeout: 1500, encoding: 'utf8' });
-      if (serveOut.includes('https://') || serveOut.includes(`:${PORT}`)) {
-        return `https://${dnsName}`;
+      const lines = serveOut.split(/\r?\n/);
+      let currentHttps = null;
+      for (const line of lines) {
+        const hm = line.match(/^(https:\/\/[^\s]+)/);
+        if (hm) currentHttps = hm[1];
+        if (currentHttps && line.includes(`:${boundPort}`)) {
+          return currentHttps;
+        }
       }
     } catch {
-      // serve not active yet
+      // serve not active
     }
-    return { dnsName, serveActive: false };
+    return { dnsName, serveActive: false, suggestedCmd: `tailscale serve --bg --https=${boundPort} http://127.0.0.1:${boundPort}` };
   } catch {
     return null;
   }
 }
 
-function getEffectiveAppBaseUrl(req) {
+function getEffectiveAppBaseUrl(req, boundPort = PORT) {
   if (runtimePublicUrl) return runtimePublicUrl;
-  const ts = detectTailscaleHttpsUrl();
+  const ts = detectTailscaleHttpsUrl(boundPort);
   if (typeof ts === 'string') return ts;
   const host = req?.headers?.host;
   if (host && !host.startsWith('localhost') && !host.startsWith('127.0.0.1')) {
     const proto = req.headers['x-forwarded-proto'] || 'http';
     return `${proto}://${host}`;
   }
-  return `http://${detectLanIp()}:${PORT}`;
+  return `http://${detectLanIp()}:${boundPort}`;
 }
 
 function setSecurityHeaders(res, isStatic = false) {
@@ -198,18 +203,18 @@ export function createServer(options = {}) {
       if (method === 'GET' && pathname === '/api/status') {
         const providers = getActiveProviders();
         const brainStatus = await getGbrainStatus();
-        const tsInfo = detectTailscaleHttpsUrl();
+        const tsInfo = detectTailscaleHttpsUrl(boundPort);
         return sendJson(res, 200, {
           name: 'MachiBox',
           nodeVersion: process.versions.node,
-          port: PORT,
+          port: boundPort,
           lanIp: detectLanIp(),
           publicUrl: runtimePublicUrl || (typeof tsInfo === 'string' ? tsInfo : ''),
           tailscale:
             typeof tsInfo === 'string'
               ? { installed: true, serveActive: true, url: tsInfo }
               : tsInfo
-              ? { installed: true, serveActive: false, dnsName: tsInfo.dnsName }
+              ? { installed: true, serveActive: false, dnsName: tsInfo.dnsName, suggestedCmd: tsInfo.suggestedCmd }
               : { installed: false, serveActive: false },
           llm: {
             activeProviders: providers,
@@ -416,13 +421,13 @@ export function createServer(options = {}) {
           probeReport,
         });
 
-        const baseUrl = getEffectiveAppBaseUrl(req);
+        const baseUrl = getEffectiveAppBaseUrl(req, boundPort);
         const appUrl = `${baseUrl}/a/${slug}`;
         const qrDataUrl = await QRCode.toDataURL(appUrl, { width: 280, margin: 2, color: { dark: '#1B2A4A', light: '#FFFFFF' } });
         return sendJson(res, 200, {
           summary,
           appUrl,
-          localUrl: `http://localhost:${PORT}/a/${slug}`,
+          localUrl: `http://localhost:${boundPort}/a/${slug}`,
           qrDataUrl,
           probeReport,
         });
@@ -439,14 +444,14 @@ export function createServer(options = {}) {
         const summary = getAppSummary(slug);
         if (!summary) return sendJson(res, 404, { error: 'App not found' });
         const spec = getAppSpec(slug);
-        const baseUrl = getEffectiveAppBaseUrl(req);
+        const baseUrl = getEffectiveAppBaseUrl(req, boundPort);
         const appUrl = `${baseUrl}/a/${slug}`;
         const qrDataUrl = await QRCode.toDataURL(appUrl, { width: 280, margin: 2, color: { dark: '#1B2A4A', light: '#FFFFFF' } });
         return sendJson(res, 200, {
           summary,
           spec,
           appUrl,
-          localUrl: `http://localhost:${PORT}/a/${slug}`,
+          localUrl: `http://localhost:${boundPort}/a/${slug}`,
           qrDataUrl,
           auditLog: getAuditLog(slug, 30),
         });

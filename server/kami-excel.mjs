@@ -26,7 +26,7 @@ export function normalizeFullWidth(str) {
   return String(str)
     .replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
     .replace(/\u3000/g, ' ')
-    .replace(/[－ー―‐]/g, '-')
+    .replace(/[－―‐]/g, '-')
     .trim();
 }
 

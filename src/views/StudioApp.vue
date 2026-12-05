@@ -381,7 +381,8 @@ async function runAutoHarden() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Auto-harden failed');
     hardenResult.value = data;
-    provisioned.value.spec = data.spec;
+    redteamBefore.value = data.afterReport;
+    provisioned.value = { ...provisioned.value, spec: data.spec };
   } catch (err) {
     errorBanner.value = err.message;
   } finally {
@@ -479,6 +480,8 @@ async function applyDay2Migration() {
       lang.value === 'ja'
         ? `承認完了！v${data.summary.version} を本番反映しました（セキュリティ4/4 GREEN）。スマホPWAも即時更新されます！`
         : `Stamped 承認! v${data.summary.version} is live (4/4 probes GREEN). Open the PWA to see the new column!`;
+    // Immediately sync the selector pill version + full status
+    apps.value = apps.value.map((a) => (a.slug === selectedAppSlug.value ? data.summary : a));
     await loadManagedApp(selectedAppSlug.value);
     await refreshStatus();
   } catch (err) {
@@ -679,8 +682,8 @@ onMounted(async () => {
                   <div class="table-wrap">
                     <table class="data-table">
                       <tbody>
-                        <tr v-for="(r, idx) in importData.stats.rawPreviewRows.slice(0, 6)" :key="idx">
-                          <td v-for="(cell, ci) in r.slice(0, 6)" :key="ci">{{ cell }}</td>
+                        <tr v-for="(r, idx) in importData.stats.rawPreviewRows.slice(0, 7)" :key="idx">
+                          <td v-for="(cell, ci) in r" :key="ci">{{ cell }}</td>
                         </tr>
                       </tbody>
                     </table>
@@ -1071,7 +1074,7 @@ onMounted(async () => {
                         <td class="mono">{{ row.created_at }}</td>
                         <td>{{ row.actor }}</td>
                         <td><span class="badge badge-indigo">{{ row.action }}</span></td>
-                        <td>{{ row.detail }}</td>
+                        <td class="wrap-cell">{{ row.detail }}</td>
                       </tr>
                     </tbody>
                   </table>
@@ -1584,6 +1587,12 @@ onMounted(async () => {
   font-weight: 800;
 }
 
+.data-table td.wrap-cell {
+  white-space: normal;
+  min-width: 240px;
+  line-height: 1.45;
+}
+
 .pii-tag {
   display: inline-block;
   margin-top: 3px;
@@ -1783,6 +1792,11 @@ onMounted(async () => {
   justify-content: space-between;
   gap: 8px;
   font-size: 14.5px;
+}
+
+.probe-top .badge {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .probe-detail {
