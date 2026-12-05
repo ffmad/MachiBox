@@ -103,6 +103,15 @@ const ACCENT_SWATCHES = [
   { hex: '#254B6E', nameJa: '雪藍', nameEn: 'Winter Blue' },
 ];
 
+const UI_ARCHITECTURES = [
+  { id: 'interactive-map', labelJa: 'インタラクティブ警戒マップ型', labelEn: 'Interactive Town Radar Map' },
+  { id: 'botanical-rings', labelJa: 'ボタニカル水やりリング型', labelEn: 'Botanical Moisture Rings' },
+  { id: 'split-command', labelJa: '防災コマンド・2ペイン指揮盤', labelEn: '2-Pane Command Console' },
+  { id: 'schedule-grid', labelJa: 'タイムスロット予約ボード型', labelEn: 'Time-Slot Schedule Board' },
+  { id: 'photo-dispatch', labelJa: '現場写真・ワークオーダー盤型', labelEn: 'Photo Work-Order Kanban' },
+  { id: 'alert-timeline', labelJa: '緊急タイムライン速報型', labelEn: 'Live Alert Timeline Feed' },
+];
+
 const THEMES = [
   {
     id: 'civic-paper',
@@ -152,6 +161,11 @@ const selectedVisualId = ref('');
 const selectedUiOverride = ref(null);
 const buildingApp = ref(false);
 const buildStage = ref(0);
+const customUiBuildInfo = ref(null);
+const regeneratingUi = ref(false);
+const selectedRegenArch = ref('interactive-map');
+const regenDesignNote = ref('');
+const regenUiMsg = ref('');
 const selectedTheme = ref('civic-paper');
 const draftLogoUrl = ref('/app-icons/watering.png');
 const draftLogoBase64 = ref('');
@@ -967,8 +981,9 @@ async function buildAndCheckSafety() {
   step.value = 4;
   buildingApp.value = true;
   buildStage.value = 1;
+  customUiBuildInfo.value = null;
   busy.value = true;
-  busyLabel.value = lang.value === 'ja' ? '選んだロゴと専用UIでアプリを生成しています…' : 'Generating your custom town app…';
+  busyLabel.value = lang.value === 'ja' ? '選んだロゴと専用UIコードを生成しています…' : 'Generating your bespoke town app UI…';
   try {
     const brandingPayload = {
       logoUrl: draftLogoBase64.value ? undefined : draftLogoUrl.value,
@@ -976,7 +991,6 @@ async function buildAndCheckSafety() {
       accentColor: draftAccentColor.value,
       theme: selectedTheme.value,
     };
-    const stageTimer1 = setTimeout(() => { buildStage.value = 2; }, 450);
     const prov = await api('/api/factory/provision', {
       method: 'POST',
       body: JSON.stringify({
@@ -989,14 +1003,33 @@ async function buildAndCheckSafety() {
         unhardenedDraft: true,
       }),
     });
-    clearTimeout(stageTimer1);
+    const slug = prov.summary.slug;
+    buildStage.value = 2;
+
+    // Live AI Bespoke Standalone UI Code Generation (Gemini / GPT -> validated data/apps/<slug>/ui.html!)
+    try {
+      const uiRes = await api(`/api/factory/generate-ui/${slug}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          architecture: selectedUiOverride.value?.layoutArchitecture || '',
+          designBrief: promptText.value || '',
+        }),
+      });
+      if (uiRes?.ok) {
+        customUiBuildInfo.value = uiRes;
+        if (uiRes.spec) prov.spec = uiRes.spec;
+        if (uiRes.summary) prov.summary = uiRes.summary;
+      }
+    } catch (uiErr) {
+      console.warn('Bespoke UI generation fell back to classic runtime:', uiErr.message);
+    }
+
     buildStage.value = 3;
     provisioned.value = prov;
     hardenResult.value = null;
     approvalResult.value = null;
     stampedLive.value = false;
 
-    const slug = prov.summary.slug;
     const red = await api(`/api/factory/redteam/${slug}`, { method: 'POST' });
     redteamBefore.value = red;
     await refreshAll();
@@ -1007,6 +1040,38 @@ async function buildAndCheckSafety() {
     buildingApp.value = false;
     busy.value = false;
     busyLabel.value = '';
+  }
+}
+
+async function regenerateBespokeUiForApp() {
+  const slug = managedDetail.value?.spec?.slug;
+  if (!slug || regeneratingUi.value) return;
+  regeneratingUi.value = true;
+  regenUiMsg.value = '';
+  errorBanner.value = '';
+  try {
+    const res = await api(`/api/factory/generate-ui/${slug}`, {
+      method: 'POST',
+      body: JSON.stringify({
+        architecture: selectedRegenArch.value,
+        designBrief: regenDesignNote.value.trim(),
+      }),
+    });
+    if (res?.ok) {
+      regenUiMsg.value = lang.value === 'ja'
+        ? `✓ ${res.provider} が専用UI（${res.lines}行・${res.architectureLabelJa || res.architecture}）を生成しました`
+        : `✓ Generated ${res.lines}-line bespoke UI via ${res.provider}`;
+      regenDesignNote.value = '';
+      await refreshAll();
+      await selectAppForManage(slug, { keepMessage: true });
+      phoneFrameKey.value++;
+    } else {
+      regenUiMsg.value = res?.reason || (lang.value === 'ja' ? '標準UIのまま維持しました' : 'Kept classic UI');
+    }
+  } catch (err) {
+    errorBanner.value = err.message;
+  } finally {
+    regeneratingUi.value = false;
   }
 }
 
@@ -1073,6 +1138,8 @@ async function selectAppForManage(slug, { keepMessage = false } = {}) {
   try {
     const detail = await api(`/api/apps/${slug}/detail`);
     managedDetail.value = detail;
+    selectedRegenArch.value = detail.spec?.customUi?.architecture || detail.spec?.ui?.layoutArchitecture || 'interactive-map';
+    if (!keepMessage) regenUiMsg.value = '';
     editBranding.value = {
       logoUrl: detail.spec?.branding?.logoUrl || '/mascots/sakuragawa-crest.png',
       logoBase64: '',
@@ -1428,7 +1495,7 @@ function friendlyAuditActor(actor) {
 
 function formatAuditTime(ts) {
   if (!ts) return '';
-  return String(ts).replace(/-/g, '/').slice(0, 16);
+  return String(ts).replace(/-/g, '/').replace('T', ' ').slice(0, 16);
 }
 
 function friendlyAuditDetail(item) {
@@ -1927,36 +1994,110 @@ onMounted(async () => {
                   :class="{ selected: selectedVisualId === v.id }"
                   @click="selectProposedVisual(v)"
                 >
-                  <!-- Live Miniature Screen Preview reflecting chosen logo + proposed theme & accent! -->
+                  <!-- Distinct Architectural Miniature Preview (Each proposal has a DIFFERENT screen structure!) -->
                   <div
                     class="mini-app-screen"
-                    :style="{
-                      background: v.theme === 'field-contrast' ? '#EEF2F5' : v.theme === 'warm-town' ? '#FAF8F2' : '#F7F6F2',
-                      borderColor: selectedVisualId === v.id ? v.accentColor : 'var(--border)',
-                    }"
+                    :class="`arch-${v.layoutArchitecture || v.previewStyle || 'split-command'}`"
+                    :style="{ borderColor: selectedVisualId === v.id ? v.accentColor : 'var(--border)' }"
                   >
-                    <div class="mini-screen-bar">
-                      <img :src="draftLogoUrl" alt="" class="mini-screen-logo" />
-                      <div class="mini-screen-title-lines">
-                        <span class="mini-line-accent" :style="{ background: v.accentColor }"></span>
-                        <span class="mini-line-dark"></span>
+                    <!-- Architecture 1: Interactive Dark Radar Map -->
+                    <template v-if="(v.layoutArchitecture || v.previewStyle) === 'interactive-map'">
+                      <div class="mini-dark-bar">
+                        <img :src="draftLogoUrl" alt="" class="mini-screen-logo" />
+                        <span class="mini-dark-title"></span>
+                        <span class="mini-pulse-pill">LIVE</span>
                       </div>
-                      <span class="mini-screen-pill" :style="{ background: v.accentColor }"></span>
-                    </div>
-                    <div v-if="v.previewStyle === 'wildlife-radar'" class="mini-alert-strip" :style="{ borderColor: v.accentColor, color: v.accentColor }">
-                      ⚠️ 48h Alert · School Route
-                    </div>
-                    <div class="mini-kpi-row">
-                      <div class="mini-kpi-box"></div>
-                      <div class="mini-kpi-box" :style="{ borderColor: v.accentColor }"></div>
-                      <div class="mini-kpi-box"></div>
-                    </div>
-                    <div class="mini-card-mock">
-                      <div class="mini-progress-bar">
-                        <span :style="{ width: '68%', background: v.accentColor }"></span>
+                      <div class="mini-radar-split">
+                        <div class="mini-radar-canvas">
+                          <span class="radar-ring r1"></span>
+                          <span class="radar-ring r2"></span>
+                          <span class="radar-pin p1"></span>
+                          <span class="radar-pin p2"></span>
+                          <span class="radar-pin p3 safe"></span>
+                        </div>
+                        <div class="mini-radar-feed">
+                          <span class="mini-dark-card urgent"></span>
+                          <span class="mini-dark-card"></span>
+                          <span class="mini-dark-card"></span>
+                        </div>
                       </div>
-                      <div class="mini-btn-mock" :style="{ background: v.accentColor }"></div>
-                    </div>
+                    </template>
+
+                    <!-- Architecture 2: Botanical Moisture Rings -->
+                    <template v-else-if="(v.layoutArchitecture || v.previewStyle) === 'botanical-rings'">
+                      <div class="mini-bot-bar">
+                        <img :src="draftLogoUrl" alt="" class="mini-screen-logo" />
+                        <span class="mini-bot-pill">💧 潤いリング</span>
+                      </div>
+                      <div class="mini-rings-grid">
+                        <div class="mini-ring-tile">
+                          <span class="mini-svg-ring high"></span>
+                          <span class="mini-ring-btn"></span>
+                        </div>
+                        <div class="mini-ring-tile">
+                          <span class="mini-svg-ring low"></span>
+                          <span class="mini-ring-btn warn"></span>
+                        </div>
+                      </div>
+                    </template>
+
+                    <!-- Architecture 3: 2-Pane Disaster Command Console -->
+                    <template v-else-if="(v.layoutArchitecture || v.previewStyle) === 'split-command'">
+                      <div class="mini-navy-bar">
+                        <img :src="draftLogoUrl" alt="" class="mini-screen-logo" />
+                        <span class="mini-navy-chip">75歳+</span>
+                      </div>
+                      <div class="mini-split-body">
+                        <div class="mini-rail">
+                          <span class="mini-rail-bar" style="width: 85%"></span>
+                          <span class="mini-rail-bar warn" style="width: 55%"></span>
+                          <span class="mini-rail-bar" style="width: 72%"></span>
+                        </div>
+                        <div class="mini-deck">
+                          <span class="mini-deck-card urgent"></span>
+                          <span class="mini-deck-card"></span>
+                        </div>
+                      </div>
+                    </template>
+
+                    <!-- Architecture 4: Time-Slot Schedule Grid -->
+                    <template v-else-if="(v.layoutArchitecture || v.previewStyle) === 'schedule-grid'">
+                      <div class="mini-screen-bar">
+                        <img :src="draftLogoUrl" alt="" class="mini-screen-logo" />
+                        <span class="mini-sched-badge">空き枠グリッド</span>
+                      </div>
+                      <div class="mini-lanes">
+                        <div class="mini-lane"><span class="slot open"></span><span class="slot busy"></span><span class="slot open"></span></div>
+                        <div class="mini-lane"><span class="slot busy"></span><span class="slot open"></span><span class="slot open"></span></div>
+                        <div class="mini-lane"><span class="slot open"></span><span class="slot open"></span><span class="slot busy"></span></div>
+                      </div>
+                    </template>
+
+                    <!-- Architecture 5: Field Photo Work-Order Kanban -->
+                    <template v-else-if="(v.layoutArchitecture || v.previewStyle) === 'photo-dispatch'">
+                      <div class="mini-charcoal-bar">
+                        <img :src="draftLogoUrl" alt="" class="mini-screen-logo" />
+                        <span class="mini-amber-dot"></span>
+                      </div>
+                      <div class="mini-kanban-cols">
+                        <div class="mini-kcol"><span class="mini-photo-box"></span><span class="mini-kline"></span></div>
+                        <div class="mini-kcol"><span class="mini-photo-box alt"></span><span class="mini-kline"></span></div>
+                        <div class="mini-kcol"><span class="mini-photo-box ok"></span><span class="mini-kline"></span></div>
+                      </div>
+                    </template>
+
+                    <!-- Architecture 6: Urgent Alert Timeline Stream -->
+                    <template v-else>
+                      <div class="mini-crimson-bar">
+                        <img :src="draftLogoUrl" alt="" class="mini-screen-logo" />
+                        <span class="mini-crimson-tag">速報タイムライン</span>
+                      </div>
+                      <div class="mini-timeline-list">
+                        <div class="mini-tl-row"><i class="tl-dot red"></i><span class="mini-tl-card"></span></div>
+                        <div class="mini-tl-row"><i class="tl-dot amber"></i><span class="mini-tl-card"></span></div>
+                        <div class="mini-tl-row"><i class="tl-dot green"></i><span class="mini-tl-card"></span></div>
+                      </div>
+                    </template>
                   </div>
 
                   <div class="visual-prop-meta">
@@ -1989,13 +2130,21 @@ onMounted(async () => {
           <img src="/mascots/machibako-working.png" alt="Machibako building app" class="gen-mascot-img" />
           <h2 class="card-title">{{ lang === 'ja' ? 'いま専用アプリを生成していますばこ…' : 'Wait a moment — generating your app…' }}</h2>
           <ol class="build-progress-list">
-            <li :class="{ done: buildStage >= 1 }">{{ lang === 'ja' ? '1. このパソコン内に専用SQLiteデータベースを作成' : '1. Provisioning local SQLite database' }}</li>
-            <li :class="{ done: buildStage >= 2 }">{{ lang === 'ja' ? '2. 選んだAIロゴと専用画面レイアウトを組み込み' : '2. Compiling chosen AI logo & bespoke UI' }}</li>
+            <li :class="{ done: buildStage >= 1 }">{{ lang === 'ja' ? '1. このパソコン内に専用SQLiteデータベース＆プライバシー保護APIを作成' : '1. Provisioning local SQLite database & privacy API' }}</li>
+            <li :class="{ done: buildStage >= 2 }">{{ lang === 'ja' ? '2. 選んだ画面設計をもとに専用UIコード（HTML/CSS/SVG/JS）をAIが新規書き起こし・構文検証中（約10秒）' : '2. AI writing & validating bespoke standalone app UI code (~10s)' }}</li>
             <li :class="{ done: buildStage >= 3 }">{{ lang === 'ja' ? '3. 公開前の6項目セキュリティテストを実機実行' : '3. Running 6 live HTTP & disk security probes' }}</li>
           </ol>
         </div>
 
         <div v-else-if="step === 4 && provisioned" class="work-step">
+          <div v-if="customUiBuildInfo?.ok" class="surface-card bespoke-built-banner">
+            <span class="bespoke-pill">✨ {{ lang === 'ja' ? '専用UIコード新規生成済' : 'Bespoke UI Generated' }}</span>
+            <span>
+              {{ lang === 'ja'
+                ? `${customUiBuildInfo.provider} が「${customUiBuildInfo.architectureLabelJa || customUiBuildInfo.architecture}」の専用UI（${customUiBuildInfo.lines}行）を生成し、構文検証を通過しました。`
+                : `${customUiBuildInfo.provider} compiled a ${customUiBuildInfo.lines}-line bespoke ${customUiBuildInfo.architecture} UI.` }}
+            </span>
+          </div>
           <div class="surface-card step-card">
             <div class="card-head-row">
               <div>
@@ -2272,6 +2421,9 @@ onMounted(async () => {
                   <div class="app-row-head">
                     <h2 class="app-row-title">{{ lang === 'ja' ? app.titleJa : app.titleEn }}</h2>
                     <div class="app-row-badges">
+                      <span v-if="app.customUi?.enabled" class="bespoke-mini-pill">
+                        ✨ AI専用UI
+                      </span>
                       <span v-if="app.lastAudit?.allPassed" class="audit-mini-pill tabular">
                         {{ app.lastAudit.passedCount }}/{{ app.lastAudit.totalCount }} 安全
                       </span>
@@ -2402,6 +2554,42 @@ onMounted(async () => {
                       {{ lang === 'ja' ? 'ロゴと配色を保存' : 'Save Logo & Design' }}
                     </button>
                     <span v-if="brandingSavedMsg" class="saved-msg">{{ brandingSavedMsg }}</span>
+                  </div>
+
+                  <!-- Bespoke AI UI Architecture Generator (Rewrites data/apps/<slug>/ui.html live!) -->
+                  <div class="design-block bespoke-regen-box">
+                    <div class="design-label-row">
+                      <span class="design-label">
+                        ✨ {{ lang === 'ja' ? 'アプリ専用UIコード（AIカスタム設計）' : 'Bespoke AI-Generated App UI' }}
+                      </span>
+                      <span v-if="managedDetail.spec.customUi?.enabled" class="bespoke-mini-pill">
+                        {{ managedDetail.spec.customUi.architectureLabelJa || managedDetail.spec.customUi.architecture }} · {{ managedDetail.spec.customUi.provider }}
+                      </span>
+                    </div>
+                    <div class="regen-controls-row">
+                      <select v-model="selectedRegenArch" class="field-select regen-arch-select">
+                        <option v-for="ar in UI_ARCHITECTURES" :key="ar.id" :value="ar.id">
+                          {{ lang === 'ja' ? ar.labelJa : ar.labelEn }}
+                        </option>
+                      </select>
+                      <input
+                        v-model="regenDesignNote"
+                        type="text"
+                        class="field-input regen-note-input"
+                        :placeholder="lang === 'ja' ? 'デザイン要望（任意：例 地図を大きく、色覚バリアフリー）' : 'Optional UI tweak note…'"
+                      />
+                      <button
+                        type="button"
+                        class="btn btn-secondary btn-sm ai-logo-btn"
+                        :disabled="regeneratingUi"
+                        @click="regenerateBespokeUiForApp"
+                      >
+                        {{ regeneratingUi
+                          ? (lang === 'ja' ? 'AIがUI生成中…' : 'Generating UI…')
+                          : (lang === 'ja' ? '✨ 専用UIをAI生成' : '✨ Generate Bespoke UI') }}
+                      </button>
+                    </div>
+                    <p v-if="regenUiMsg" class="saved-msg" style="margin: 4px 0 0">{{ regenUiMsg }}</p>
                   </div>
                 </div>
 
@@ -5084,6 +5272,222 @@ onMounted(async () => {
   border-top: 1px dashed var(--border);
   font-size: 12px;
   color: var(--text-muted);
+}
+
+/* Distinct Architectural Miniatures in Step 3 */
+.mini-app-screen.arch-interactive-map {
+  background: #0b1220 !important;
+  color: #f8fafc;
+}
+.mini-dark-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+}
+.mini-dark-title {
+  height: 7px;
+  flex: 1;
+  border-radius: 4px;
+  background: rgba(248, 250, 252, 0.72);
+}
+.mini-pulse-pill {
+  font-size: 8px;
+  font-weight: 800;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+}
+.mini-radar-split {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  gap: 6px;
+  margin-top: 6px;
+}
+.mini-radar-canvas {
+  position: relative;
+  height: 66px;
+  border-radius: 8px;
+  background: radial-gradient(circle at 46% 52%, rgba(239, 68, 68, 0.22), #111b2e 68%);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  overflow: hidden;
+}
+.radar-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1px dashed rgba(248, 113, 113, 0.4);
+}
+.radar-ring.r1 { width: 32px; height: 32px; }
+.radar-ring.r2 { width: 58px; height: 58px; }
+.radar-pin {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.35);
+}
+.radar-pin.p1 { left: 32%; top: 28%; }
+.radar-pin.p2 { left: 58%; top: 55%; }
+.radar-pin.p3.safe { left: 26%; top: 68%; background: #10b981; box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.3); }
+.mini-radar-feed { display: flex; flex-direction: column; gap: 5px; }
+.mini-dark-card {
+  height: 18px;
+  border-radius: 5px;
+  background: #17233a;
+  border-left: 3px solid #64748b;
+}
+.mini-dark-card.urgent { border-left-color: #ef4444; background: #261620; }
+
+.mini-app-screen.arch-botanical-rings { background: #eef6f0 !important; }
+.mini-bot-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; }
+.mini-bot-pill { font-size: 9px; font-weight: 700; color: #166534; background: #dcfce7; padding: 2px 7px; border-radius: 999px; }
+.mini-rings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.mini-ring-tile {
+  background: #fff;
+  border-radius: 8px;
+  padding: 6px;
+  border: 1px solid #d1e7d7;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.mini-svg-ring {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 4px solid #e2e8f0;
+}
+.mini-svg-ring.high { border-color: #0284c7 #0284c7 #0284c7 #e2e8f0; }
+.mini-svg-ring.low { border-color: #ea580c #e2e8f0 #e2e8f0 #e2e8f0; }
+.mini-ring-btn { height: 10px; width: 100%; border-radius: 4px; background: #15803d; }
+.mini-ring-btn.warn { background: #ea580c; }
+
+.mini-app-screen.arch-split-command { background: #f1f5f9 !important; }
+.mini-navy-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #0f172a;
+  padding: 5px 7px;
+  border-radius: 7px;
+  border-bottom: 2px solid #dc2626;
+  margin-bottom: 6px;
+}
+.mini-navy-chip { font-size: 9px; font-weight: 800; color: #fff; background: #dc2626; padding: 1px 6px; border-radius: 4px; }
+.mini-split-body { display: grid; grid-template-columns: 0.9fr 1.3fr; gap: 6px; }
+.mini-rail {
+  background: #fff;
+  border-radius: 6px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid #cbd5e1;
+}
+.mini-rail-bar { display: block; height: 7px; border-radius: 4px; background: #059669; }
+.mini-rail-bar.warn { background: #dc2626; }
+.mini-deck { display: flex; flex-direction: column; gap: 5px; }
+.mini-deck-card { height: 24px; border-radius: 6px; background: #fff; border: 1px solid #cbd5e1; border-left: 3px solid #0f172a; }
+.mini-deck-card.urgent { border-left-color: #dc2626; background: #fef2f2; }
+
+.mini-app-screen.arch-schedule-grid { background: #f4f6fa !important; }
+.mini-sched-badge { font-size: 9px; font-weight: 700; color: #1e3a8a; background: #dbeafe; padding: 2px 6px; border-radius: 999px; }
+.mini-lanes { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+.mini-lane { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.mini-lane .slot { height: 17px; border-radius: 5px; }
+.mini-lane .slot.open { background: #ccfbf1; border: 1px solid #0d9488; }
+.mini-lane .slot.busy { background: #e0e7ff; border: 1px solid #4338ca; }
+
+.mini-app-screen.arch-photo-dispatch { background: #f5f4f0 !important; }
+.mini-charcoal-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #1c1917;
+  padding: 4px 7px;
+  border-radius: 7px;
+  border-bottom: 2px solid #d97706;
+  margin-bottom: 6px;
+}
+.mini-amber-dot { width: 10px; height: 10px; border-radius: 50%; background: #d97706; }
+.mini-kanban-cols { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+.mini-kcol { background: #fff; border-radius: 6px; padding: 4px; border: 1px solid #d6d3d1; display: flex; flex-direction: column; gap: 4px; }
+.mini-photo-box { height: 28px; border-radius: 4px; background: linear-gradient(135deg, #d97706, #92400e); }
+.mini-photo-box.alt { background: linear-gradient(135deg, #334155, #64748b); }
+.mini-photo-box.ok { background: linear-gradient(135deg, #15803d, #22c55e); }
+.mini-kline { height: 6px; border-radius: 3px; background: #e7e5e4; }
+
+.mini-app-screen.arch-alert-timeline { background: #ffffff !important; }
+.mini-crimson-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #991b1b;
+  color: #fff;
+  padding: 4px 7px;
+  border-radius: 7px;
+  margin-bottom: 7px;
+}
+.mini-crimson-tag { font-size: 9px; font-weight: 700; }
+.mini-timeline-list { display: flex; flex-direction: column; gap: 5px; border-left: 2px solid #e2e8f0; margin-left: 5px; padding-left: 8px; }
+.mini-tl-row { display: flex; align-items: center; gap: 5px; position: relative; }
+.tl-dot { position: absolute; left: -13px; width: 8px; height: 8px; border-radius: 50%; }
+.tl-dot.red { background: #dc2626; }
+.tl-dot.amber { background: #d97706; }
+.tl-dot.green { background: #059669; }
+.mini-tl-card { height: 16px; flex: 1; border-radius: 5px; background: #f8fafc; border: 1px solid #e2e8f0; }
+
+.bespoke-built-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 16px;
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #065f46;
+  font-size: 13px;
+  font-weight: 600;
+}
+.bespoke-pill,
+.bespoke-mini-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #eef2ff;
+  color: #3730a3;
+  border: 1px solid #c7d2fe;
+}
+.bespoke-regen-box {
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+.regen-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.regen-arch-select {
+  min-width: 195px;
+  font-size: 12.5px;
+}
+.regen-note-input {
+  flex: 1;
+  min-width: 180px;
+  font-size: 12.5px;
 }
 
 @media (max-width: 680px) {

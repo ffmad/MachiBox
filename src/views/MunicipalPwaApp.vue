@@ -29,6 +29,16 @@ const filterOverdueOnly = ref(false);
 const loading = ref(true);
 const loadError = ref('');
 const pausedState = ref(null);
+const useClassicView = ref(new URLSearchParams(window.location.search).get('view') === 'classic');
+const customUiFrame = ref(null);
+const showBespokeUi = computed(
+  () => Boolean(spec.value?.customUi?.enabled && !useClassicView.value && !effectivelyOffline.value && !pausedState.value)
+);
+const customUiSrc = computed(() => {
+  if (!spec.value?.customUi?.enabled) return '';
+  const ts = encodeURIComponent(spec.value.customUi.generatedAt || '');
+  return `/api/apps/${props.slug}/ui?role=${encodeURIComponent(role.value)}&lang=${encodeURIComponent(lang.value)}&v=${ts}`;
+});
 const isOffline = ref(!navigator.onLine);
 const simulateOffline = ref(false);
 const effectivelyOffline = computed(() => isOffline.value || simulateOffline.value);
@@ -571,6 +581,7 @@ function openClerkLogin() {
 async function submitPin() {
   role.value = 'clerk';
   await fetchRecords();
+  syncCustomUiFrame();
 }
 
 async function applyFieldPatch(record, patch) {
@@ -698,6 +709,7 @@ async function saveEditedRecord() {
     if (idx !== -1) records.value[idx] = data.record;
     showEditModal.value = false;
     await persistCache();
+    syncCustomUiFrame();
     showToast(lang.value === 'ja' ? '記録を更新しました' : 'Record updated');
   } catch (err) {
     editError.value = err.message;
@@ -753,6 +765,7 @@ async function createNewRecord() {
     records.value.unshift(data.record);
     showAddModal.value = false;
     await persistCache();
+    syncCustomUiFrame();
     showToast(lang.value === 'ja' ? '新しく登録しました' : 'Record added');
   } catch (err) {
     saveError.value = err.message;
@@ -799,6 +812,52 @@ async function triggerInstall() {
   showInstallModal.value = true;
 }
 
+function syncCustomUiFrame() {
+  const win = customUiFrame.value?.contentWindow;
+  if (!win) return;
+  try {
+    win.postMessage(
+      {
+        source: 'machibox-host',
+        type: 'sync',
+        role: role.value,
+        pinVerified: pinVerified.value,
+        clerkPin: clerkPin.value,
+        sessionUser: sessionUser.value ? { ...sessionUser.value } : null,
+        lang: lang.value,
+      },
+      window.location.origin
+    );
+  } catch {}
+}
+
+function onCustomUiMessage(ev) {
+  if (ev.origin !== window.location.origin) return;
+  const d = ev.data || {};
+  if (d.source !== 'machibox-custom-ui' || d.slug !== props.slug) return;
+  if (d.type === 'ready') {
+    syncCustomUiFrame();
+  } else if (d.type === 'open-add') {
+    if (isStaffUnlocked.value) openAddRecord();
+    else openClerkLogin();
+  } else if (d.type === 'open-edit') {
+    const rec = records.value.find((r) => String(r.id) === String(d.id));
+    if (rec && isStaffUnlocked.value) openEditRecord(rec);
+    else if (!isStaffUnlocked.value) openClerkLogin();
+  } else if (d.type === 'request-clerk-auth') {
+    openClerkLogin();
+  } else if (d.type === 'export-csv') {
+    downloadCsv();
+  } else if (d.type === 'toggle-classic') {
+    useClassicView.value = !useClassicView.value;
+  } else if (d.type === 'role-changed' && (d.role === 'public' || d.role === 'clerk')) {
+    role.value = d.role;
+    fetchRecords();
+  } else if (d.type === 'records-changed') {
+    fetchRecords();
+  }
+}
+
 onMounted(async () => {
   const link = document.getElementById('pwa-manifest-link');
   if (link) link.setAttribute('href', `/api/apps/${props.slug}/manifest.webmanifest`);
@@ -810,6 +869,7 @@ onMounted(async () => {
   window.addEventListener('online', onOnline);
   window.addEventListener('offline', onOffline);
   window.addEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+  window.addEventListener('message', onCustomUiMessage);
 
   // Unified local cookie session check: signed-in town staff unlock Staff mode automatically!
   if (!effectivelyOffline.value) {
@@ -833,11 +893,23 @@ onUnmounted(() => {
   window.removeEventListener('online', onOnline);
   window.removeEventListener('offline', onOffline);
   window.removeEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+  window.removeEventListener('message', onCustomUiMessage);
 });
 </script>
 
 <template>
-  <div class="pwa-shell" :class="themeClass" :style="appBrandStyle" :lang="lang">
+  <div class="pwa-shell" :class="[themeClass, { 'bespoke-active': showBespokeUi }]" :style="appBrandStyle" :lang="lang">
+    <!-- Full-Bleed AI-Generated Bespoke Standalone UI (backed by hardened MachiBox SQLite/Auth/PII APIs!) -->
+    <iframe
+      v-if="showBespokeUi"
+      ref="customUiFrame"
+      class="bespoke-app-frame"
+      :src="customUiSrc"
+      :title="spec?.titleJa || slug"
+    ></iframe>
+
+    <!-- Classic Deterministic Vue Fallback / Offline / Maintenance Shell -->
+    <template v-else>
     <!-- Quiet Ikitai-inspired sticky header with bespoke per-app logo -->
     <header class="pwa-header">
       <div class="pwa-header-inner">
@@ -886,6 +958,14 @@ onUnmounted(() => {
           >
             {{ lang === 'ja' ? 'ログアウト' : 'Log out' }}
           </button>
+          <button
+            v-if="spec?.customUi?.enabled && useClassicView"
+            type="button"
+            class="lang-btn bespoke-return-btn"
+            @click="useClassicView = false"
+          >
+            ✨ {{ lang === 'ja' ? 'AI専用UIへ' : 'Bespoke UI' }}
+          </button>
           <button type="button" class="lang-btn" @click="lang = lang === 'ja' ? 'en' : 'ja'">
             {{ lang === 'ja' ? 'EN' : '日本語' }}
           </button>
@@ -928,7 +1008,7 @@ onUnmounted(() => {
       <!-- ========================================================= -->
       <!-- PURPOSE-BUILT DOMAIN COMMAND KPI BOARD (NOT A GENERIC TABLE!) -->
       <!-- ========================================================= -->
-      <section v-if="analytics && !loading" class="domain-kpi-grid" :class="`kpi-${appType}`">
+      <section v-if="analytics && !loading && !pausedState" class="domain-kpi-grid" :class="`kpi-${appType}`">
         <!-- Archetype 0: WILDLIFE & BEAR SCHOOL-ROUTE RADAR -->
         <template v-if="appType === 'wildlife-radar'">
           <div class="kpi-tile">
@@ -1179,7 +1259,7 @@ onUnmounted(() => {
       </section>
 
       <!-- Search + Add + Excel CSV -->
-      <div class="toolbar no-print">
+      <div v-if="!pausedState" class="toolbar no-print">
         <input
           v-model="search"
           type="search"
@@ -1195,7 +1275,7 @@ onUnmounted(() => {
       </div>
 
       <!-- Horizontal District Chips -->
-      <div v-if="districts.length" class="chip-scroll">
+      <div v-if="!pausedState && districts.length" class="chip-scroll">
         <button
           type="button"
           class="filter-chip"
@@ -1217,7 +1297,7 @@ onUnmounted(() => {
       </div>
 
       <!-- Clickable Status Filter Strip -->
-      <div v-if="statusField" class="summary-strip">
+      <div v-if="!pausedState && statusField" class="summary-strip">
         <button
           v-for="opt in statusField.options || []"
           :key="opt"
@@ -1446,6 +1526,7 @@ onUnmounted(() => {
         </div>
       </footer>
     </main>
+    </template>
 
     <!-- Home Screen Install Guide Modal -->
     <div v-if="showInstallModal" class="modal-backdrop" @click.self="showInstallModal = false">
@@ -1575,6 +1656,29 @@ onUnmounted(() => {
   min-height: 100vh;
   background: var(--canvas);
   color: var(--text);
+}
+
+.pwa-shell.bespoke-active {
+  min-height: 100dvh;
+  overflow: hidden;
+}
+
+.bespoke-app-frame {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  background: #ffffff;
+  z-index: 10;
+}
+
+.bespoke-return-btn {
+  border-color: var(--brand-border) !important;
+  background: var(--brand-tint) !important;
+  color: var(--brand) !important;
+  font-weight: 700 !important;
 }
 
 .pwa-shell.theme-field-contrast {
@@ -2258,6 +2362,7 @@ onUnmounted(() => {
 }
 .kpi-head-flex {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 4px;
@@ -2266,6 +2371,7 @@ onUnmounted(() => {
   font-size: 11.5px;
   font-weight: 600;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 .kpi-val {
   font-size: 22px;

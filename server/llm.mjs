@@ -62,7 +62,7 @@ function extractJson(text) {
 
 async function callGemini(prompt) {
   const key = getKey('GEMINI_API_KEY');
-  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
   const res = await fetch(url, {
     method: 'POST',
@@ -75,7 +75,11 @@ async function callGemini(prompt) {
   });
   if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
   const data = await res.json();
-  const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  const txt =
+    data?.candidates?.[0]?.content?.parts
+      ?.filter((p) => !p.thought && typeof p.text === 'string')
+      .map((p) => p.text)
+      .join('') || '';
   return { json: extractJson(txt), provider: `gemini (${model})` };
 }
 
@@ -381,87 +385,145 @@ export async function generateAppProposals({
 
   const townJa = town?.nameJa || 'ニセコ町';
 
+  const archTriplet = isBear
+    ? ['interactive-map', 'alert-timeline', 'split-command']
+    : isWater
+    ? ['botanical-rings', 'interactive-map', 'schedule-grid']
+    : isEvac
+    ? ['split-command', 'interactive-map', 'alert-timeline']
+    : isBooking
+    ? ['schedule-grid', 'split-command', 'photo-dispatch']
+    : ['photo-dispatch', 'interactive-map', 'alert-timeline'];
+
   const fallbackVisuals = [
     {
-      id: 'command-focused',
+      id: 'arch-primary',
+      layoutArchitecture: archTriplet[0],
       nameJa: isBear
-        ? '警戒レーダー・高コントラスト型'
+        ? 'インタラクティブ警戒マップ型'
         : isEvac
-        ? '防災コマンド・年齢＆地区ボード型'
+        ? '防災コマンド・2ペイン指揮盤'
         : isWater
-        ? '水やり経過日数・1タップ記録型'
+        ? 'ボタニカル水やりリング型'
         : isBooking
-        ? '空き状況スピード予約ボード型'
-        : '現場優先・即時ディスパッチ型',
+        ? 'タイムスロット予約グリッド型'
+        : '現場写真・ワークオーダー盤型',
       nameEn: isBear
-        ? 'High-Alert Wildlife Radar'
+        ? 'Interactive Dark Radar Map'
         : isEvac
-        ? 'Disaster Command & Senior Cohort'
+        ? '2-Pane Disaster Command Console'
         : isWater
-        ? 'Freshness Gauge & 1-Tap Watering'
+        ? 'Botanical Watering Ring Dashboard'
         : isBooking
-        ? 'Live Availability Booking Board'
-        : 'Rapid Field Dispatch',
+        ? 'Visual Time-Slot Schedule Grid'
+        : 'Photo-First Work-Order Kanban',
       taglineJa: isBear
-        ? '通学路アラート帯と48時間以内の目撃を赤く強調。屋外スマホで迷わず確認。'
+        ? 'ダーク画面の町内レーダー地図に出没ピンと警戒圏を表示。タップで詳細・巡回記録へ。'
         : isEvac
-        ? '地区別進捗と75歳以上の高齢者を上部に集約。要緊急支援を最優先表示。'
+        ? '左に65/75/85歳+と地区別進捗、右に要緊急支援の対応キューを並べる2ペイン構成。'
         : isWater
-        ? '最終水やり日からの経過ゲージと「今すぐ記録」ボタンを主役にした現場設計。'
-        : '優先度の高い案件と地区別の進捗をひと目で把握できる構成。',
-      taglineEn: 'Prioritizes urgent alerts, neighborhood progress bars, and fast 1-tap field action.',
+        ? '各公園の潤い残量を円形SVGリングで可視化。1タップで水やり完了しリングが満タンに。'
+        : isBooking
+        ? '午前・午後・夜間の空き枠を視覚的な時間割レーンで一覧表示し1タップ予約。'
+        : '現場写真付きカードをステータス別カンバン列で整理する土木・現場向け盤面。',
+      taglineEn: 'Purpose-built primary architecture tailored to this municipal workflow.',
       theme: isBear || isEvac ? 'field-contrast' : 'civic-paper',
       accentColor: isBear || isEvac ? '#B83227' : isWater ? '#1F6448' : '#1E4268',
-      previewStyle: primaryType,
+      previewStyle: archTriplet[0],
       featuresJa: isBear
-        ? ['通学路・48時間警戒アラート帯', '地区別ヒグマ危険度ボード', '1タップ安全確認ボタン']
+        ? ['SVG町内レーダー地図＆点滅ピン', '通学路・48時間警戒アラート帯', '1タップ安全確認ボタン']
         : isEvac
-        ? ['65+/75+/85+ 高齢者カウント', 'カルティエ別進捗バー', '医療配慮ハイライト']
+        ? ['65+/75+/85+ 切替＆2ペイン指揮盤', 'カルティエ別進捗マトリクス', '医療配慮ハイライト']
         : isWater
-        ? ['最終水やり経過日数ゲージ', '地区別水やり進捗ボード', '1タップ「水やり完了」記録']
-        : ['上部KPIサマリー', '地区別ステータスボード', '1タップ現場更新'],
-      featuresEn: ['Live KPI metrics', 'Neighborhood progress board', '1-tap field update'],
+        ? ['円形SVG水やり残量リング', '経過日数に応じた色変化ゲージ', '1タップ「水やり完了」記録']
+        : isBooking
+        ? ['午前/午後/夜間の時間割レーン', '空きのみワンクリック絞り込み', '1タップ予約確定・解除']
+        : ['現場写真トップ表示カンバン', '緊急・対応中・完了の列管理', '各案件Googleマップ直結'],
+      featuresEn: ['Custom visual canvas', 'Live neighborhood metrics', '1-tap field action'],
       ui: {
         ...baseUi,
         appType: primaryType,
+        layoutArchitecture: archTriplet[0],
         dateTrackerField: dateCol,
         highlightField: noteCol,
         showDistrictBoard: true,
       },
     },
     {
-      id: 'calm-stationery',
-      nameJa: '和紙デスク・あんしん巡回手帳型',
-      nameEn: 'Calm Paper Daily Ledger',
-      taglineJa: '目が疲れにくい和紙配色。50代以上の職員や地域ボランティアにもやさしい整理された構成。',
-      taglineEn: 'Warm paper palette built for calm daily check-ins by staff and community volunteers.',
+      id: 'arch-secondary',
+      layoutArchitecture: archTriplet[1],
+      nameJa: isBear
+        ? '緊急タイムライン速報型'
+        : isWater
+        ? '公園マップ＆巡回ルート型'
+        : isEvac
+        ? '地区マップ・要支援ボード型'
+        : 'インタラクティブ町内マップ型',
+      nameEn: isBear
+        ? 'Live Alert Timeline Feed'
+        : isWater
+        ? 'Interactive Town Parks Map'
+        : isEvac
+        ? 'Quartier Rescue Map View'
+        : 'Interactive Town Map View',
+      taglineJa: isBear
+        ? '報道速報のような縦タイムラインで最新目撃を時系列整理。住民への状況共有に最適。'
+        : isWater
+        ? '町内の公園位置をマップ上にピン表示し、乾いている公園を優先して巡回。'
+        : isEvac
+        ? '町内の各地区と要支援ポイントを地図上に可視化して支援チームを配置。'
+        : '町内マップ上にピンと地区リスクを表示し、位置関係から素早く対応。',
+      taglineEn: 'Alternative structural layout focused on spatial clarity or chronological urgency.',
       theme: 'civic-paper',
       accentColor: '#1F6448',
-      previewStyle: dateCol ? 'care-tracker' : primaryType,
-      featuresJa: ['落ち着いた和紙・杉グリーン配色', '経過日数チェック＆簡単編集', 'Excel用CSVワンクリック出力'],
-      featuresEn: ['Calm warm-paper palette', 'Simple care checklist & editing', '1-click Excel CSV export'],
+      previewStyle: archTriplet[1],
+      featuresJa: isBear
+        ? ['48時間以内の最新目撃タイムライン', '地区別リスク絞り込み帯', '住民公開時は連絡先を自動伏せ字']
+        : ['SVG町内マップ＆クリックピン', '地区フィルタ連動表示', 'スマホ片手操作対応'],
+      featuresEn: ['Distinct structural layout', 'District filtering', 'Mobile-ready controls'],
       ui: {
         ...baseUi,
-        appType: isBear ? 'wildlife-radar' : (dateCol ? 'care-tracker' : primaryType),
+        appType: primaryType,
+        layoutArchitecture: archTriplet[1],
         dateTrackerField: dateCol,
         highlightField: noteCol,
         showDistrictBoard: true,
       },
     },
     {
-      id: 'field-map-photo',
-      nameJa: '現場写真・Googleマップ連動型',
-      nameEn: 'Field Photo & Map First',
-      taglineJa: '現場写真とGoogleマップのピンを重視。パトロールカーや現地確認の引き継ぎに最適。',
-      taglineEn: 'Spotlights field photos, map pins, and warm community styling for on-site handoffs.',
+      id: 'arch-tertiary',
+      layoutArchitecture: archTriplet[2],
+      nameJa: isBear
+        ? '役場コマンド・2ペイン指揮盤'
+        : isWater
+        ? '週間水やりスケジュール盤型'
+        : isEvac
+        ? '時系列トリアージ速報型'
+        : '現場写真・タイムライン型',
+      nameEn: isBear
+        ? 'Town Hall 2-Pane Command'
+        : isWater
+        ? 'Weekly Watering Schedule Grid'
+        : isEvac
+        ? 'Chronological Triage Stream'
+        : 'Field Photo & Alert Stream',
+      taglineJa: isBear
+        ? '左に地区別危険度マトリクス、右に目撃一覧と巡回ボタンを分けた役場デスク仕様。'
+        : isWater
+        ? '公園ごとの水やり枠と実施状況を横レーンのスケジュール表で管理。'
+        : isEvac
+        ? '更新順に要支援・避難完了を縦タイムラインで追えるシンプルな現場画面。'
+        : '現場写真と最新状況を中心に、引き継ぎミスを防ぐ構成。',
+      taglineEn: 'Third distinct screen architecture for desk dispatch or scheduled rounds.',
       theme: 'warm-town',
       accentColor: '#1E4268',
-      previewStyle: 'field-dispatch',
-      featuresJa: ['各カードにGoogleマップ直リンク', '現場写真アップロード対応', '住民向け公開時は連絡先を自動伏せ字'],
-      featuresEn: ['Direct Google Maps pins', 'Local field photo capture', 'Automatic public PII masking'],
+      previewStyle: archTriplet[2],
+      featuresJa: ['2ペイン / スケジュール専用構成', 'Excel用CSVワンクリック出力', '個人情報マスキング自動保護'],
+      featuresEn: ['Dedicated desk architecture', '1-click Excel CSV export', 'Automatic PII masking'],
       ui: {
         ...baseUi,
-        appType: isEvac ? 'evacuation-command' : isBear ? 'wildlife-radar' : 'field-dispatch',
+        appType: primaryType,
+        layoutArchitecture: archTriplet[2],
         dateTrackerField: dateCol,
         highlightField: noteCol,
         showDistrictBoard: true,
@@ -471,25 +533,34 @@ export async function generateAppProposals({
 
   if (!forceReplay) {
     const live = await tryLiveLLM(
-      `You are Machibako, a thoughtful Japanese municipal UX designer for ${townJa}.
+      `You are Machibako, a Japanese municipal product architect for ${townJa}.
 The town clerk asked for: "${scrubPromptPii(problemText, 300)}"
 Their app draft is "${customBp.titleJa || schemaSummary?.filename}" with columns: ${JSON.stringify(cols.map((c) => ({ slug: c.slug, label: c.label, type: c.type })))}
 Their answers to the 3 discovery questions: ${JSON.stringify(answers)}
 
-Now propose EXACTLY 3 distinct, practical UI & visual design concepts for their town app so they can pick their favorite!
+Propose EXACTLY 3 GENUINELY DIFFERENT UI ARCHITECTURES (not just color swaps — 3 different screen structures!) that MachiBox will code-generate for their app.
+Available layoutArchitecture values:
+- "interactive-map" (Dark/contrast interactive town SVG map with pulsing pins + live side feed)
+- "botanical-rings" (Bright nature/care tile grid with circular SVG freshness/progress rings + 1-tap complete)
+- "split-command" (2-pane Municipal HQ Command Console with left quartier matrix / cohort toggles + right triage deck)
+- "schedule-grid" (Architectural time-slot availability lanes for rooms/vehicles/rounds)
+- "photo-dispatch" (Photo-first Kanban work-order board grouped by status columns)
+- "alert-timeline" (Urgent vertical chronological alert stream with severity nodes)
+
 Return ONLY valid JSON:
 {
-  "mascotLineJa": "1 warm Japanese sentence saying 'Now I understand your needs better! Which of these 3 logos and 3 screen designs feels right?' ending in ばこ？ or ばこ！",
+  "mascotLineJa": "1 warm Japanese sentence saying 'Now I understand your needs better! Which of these 3 logos and 3 screen structures feels right?' ending in ばこ？ or ばこ！",
   "mascotLineEn": "1 warm short English sentence",
   "visuals": [
     {
       "id": "v1",
-      "nameJa": "Short catchy Japanese design concept name (10-16 chars)",
+      "layoutArchitecture": "interactive-map | botanical-rings | split-command | schedule-grid | photo-dispatch | alert-timeline",
+      "nameJa": "Short catchy Japanese architecture name (10-18 chars)",
       "nameEn": "Short English name",
-      "taglineJa": "1 crisp Japanese sentence explaining why this layout fits their answers",
+      "taglineJa": "1 crisp Japanese sentence explaining what makes this screen structure unique for their task",
       "taglineEn": "1 short English sentence",
       "theme": "field-contrast | civic-paper | warm-town",
-      "accentColor": "#B83227 | #1F6448 | #1E4268 | #6B4F3B | #2D4236 | #254B6E",
+      "accentColor": "#B83227 | #1F6448 | #1E4268 | #0D9488 | #D97706 | #254B6E",
       "appType": "wildlife-radar | care-tracker | evacuation-command | field-dispatch | booking-board",
       "featuresJa": ["Short chip 1", "Short chip 2", "Short chip 3"],
       "featuresEn": ["Chip 1", "Chip 2", "Chip 3"],
@@ -498,7 +569,8 @@ Return ONLY valid JSON:
   ]
 }
 Rules:
-- Each of the 3 visuals MUST use a DIFFERENT theme ("field-contrast", "civic-paper", "warm-town") and a DIFFERENT accentColor hex from the allowed list!
+- ALL 3 visuals MUST pick 3 DIFFERENT layoutArchitecture values so the user truly chooses between 3 distinct app structures!
+- Put the single best-fit layoutArchitecture FIRST (e.g. interactive-map for bear/wildlife, botanical-rings for park watering, split-command for evacuation, schedule-grid for facility booking, photo-dispatch for road repair).
 - Tailor every title, rationale, and feature chip strictly to "${customBp.titleJa || problemText}" — zero generic placeholders!`,
       forceReplay
     );
@@ -506,23 +578,31 @@ Rules:
     if (live?.json?.visuals?.length === 3) {
       const validThemes = new Set(['civic-paper', 'field-contrast', 'warm-town']);
       const validTypes = new Set(['wildlife-radar', 'care-tracker', 'evacuation-command', 'field-dispatch', 'booking-board']);
+      const validArchs = new Set(['interactive-map', 'botanical-rings', 'split-command', 'schedule-grid', 'photo-dispatch', 'alert-timeline']);
+      const usedArchs = new Set();
       const visuals = live.json.visuals.map((v, idx) => {
         const fb = fallbackVisuals[idx];
         const chosenType = validTypes.has(v.appType) ? v.appType : fb.ui.appType;
+        let chosenArch = validArchs.has(v.layoutArchitecture) && !usedArchs.has(v.layoutArchitecture)
+          ? v.layoutArchitecture
+          : fb.layoutArchitecture;
+        usedArchs.add(chosenArch);
         return {
           id: String(v.id || fb.id),
+          layoutArchitecture: chosenArch,
           nameJa: String(v.nameJa || fb.nameJa).slice(0, 26),
           nameEn: String(v.nameEn || fb.nameEn).slice(0, 40),
           taglineJa: String(v.taglineJa || fb.taglineJa).slice(0, 90),
           taglineEn: String(v.taglineEn || fb.taglineEn).slice(0, 110),
           theme: validThemes.has(v.theme) ? v.theme : fb.theme,
           accentColor: /^#[0-9a-fA-F]{6}$/.test(String(v.accentColor || '')) ? v.accentColor : fb.accentColor,
-          previewStyle: chosenType,
+          previewStyle: chosenArch,
           featuresJa: Array.isArray(v.featuresJa) && v.featuresJa.length >= 2 ? v.featuresJa.slice(0, 3).map(String) : fb.featuresJa,
           featuresEn: Array.isArray(v.featuresEn) && v.featuresEn.length >= 2 ? v.featuresEn.slice(0, 3).map(String) : fb.featuresEn,
           ui: {
             ...fb.ui,
             appType: chosenType,
+            layoutArchitecture: chosenArch,
             quickActionLabelJa: v.quickActionLabelJa ? String(v.quickActionLabelJa).slice(0, 32) : fb.ui.quickActionLabelJa,
             dateTrackerField: colSlugs.has(fb.ui.dateTrackerField) ? fb.ui.dateTrackerField : dateCol,
             highlightField: colSlugs.has(fb.ui.highlightField) ? fb.ui.highlightField : noteCol,

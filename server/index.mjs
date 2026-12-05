@@ -49,7 +49,14 @@ import {
   applyShadowMigration,
   rollbackApp,
   deleteApp,
+  saveCustomAppUi,
+  getCustomAppUiHtml,
 } from './app-runtime.mjs';
+import {
+  generateBespokeAppUi,
+  injectBridgeIntoUiHtml,
+  ARCHITECTURE_PROFILES,
+} from './ui-generator.mjs';
 import { runRedTeamProbes } from './redteam.mjs';
 import { ensureSakuragawaTownSeeded } from './seed-town.mjs';
 import {
@@ -904,6 +911,69 @@ export function createServer(options = {}) {
         });
       }
 
+      // === Step 4A-UI: Generate Real Bespoke Standalone App UI (`data/apps/<slug>/ui.html`) ===
+      const genUiMatch = pathname.match(/^\/api\/factory\/generate-ui\/([a-z0-9-]+)$/);
+      if (method === 'POST' && genUiMatch) {
+        const slug = genUiMatch[1];
+        const spec = getAppSpec(slug);
+        if (!spec) return sendJson(res, 404, { error: 'App not found' });
+        const body = await readJsonBody(req);
+        const town = getTownProfile();
+        const sampleRes = queryRecords(slug, { role: 'public', allowStagingProbe: true });
+        const gen = await generateBespokeAppUi({
+          spec,
+          town,
+          sampleRecords: sampleRes?.records || [],
+          architecture: body.architecture || spec?.ui?.layoutArchitecture || '',
+          designBrief: body.designBrief || '',
+          preferredProvider: body.preferredProvider || 'gemini',
+          forceReplay: Boolean(body.forceReplay) || forceReplayMode,
+        });
+
+        if (gen.ok && gen.html) {
+          const saved = saveCustomAppUi(slug, {
+            html: gen.html,
+            provider: gen.provider,
+            architecture: gen.architecture,
+            architectureLabelJa: gen.architectureLabelJa,
+            actorName: formatStaffDisplayName(getRequestUser(req)),
+          });
+          return sendJson(res, 200, {
+            ok: true,
+            mode: gen.mode,
+            provider: gen.provider,
+            architecture: gen.architecture,
+            architectureLabelJa: gen.architectureLabelJa,
+            bytes: gen.bytes,
+            lines: gen.lines,
+            customUi: saved.customUi,
+            summary: saved.summary,
+            spec: sanitizeSpecForClient(getAppSpec(slug)),
+          });
+        }
+
+        return sendJson(res, 200, {
+          ok: false,
+          mode: gen.mode || 'fallback',
+          provider: gen.provider || 'Classic Vue Runtime',
+          architecture: gen.architecture || '',
+          reason: gen.reason || 'Using classic runtime',
+          summary: getAppSummary(slug),
+          spec: sanitizeSpecForClient(getAppSpec(slug)),
+        });
+      }
+
+      if (method === 'GET' && pathname === '/api/factory/architectures') {
+        return sendJson(res, 200, {
+          architectures: Object.values(ARCHITECTURE_PROFILES).map((a) => ({
+            id: a.id,
+            labelJa: a.labelJa,
+            labelEn: a.labelEn,
+            paletteJa: a.paletteJa,
+          })),
+        });
+      }
+
       // === Step 4B: Run REAL Live HTTP Red-Team Probes (+ SQLite Integrity Check) ===
       const redteamMatch = pathname.match(/^\/api\/factory\/redteam\/([a-z0-9-]+)$/);
       if (method === 'POST' && redteamMatch) {
@@ -1138,6 +1208,21 @@ export function createServer(options = {}) {
         const relFallback = fallback.replace(/^\/+/, '');
         if (serveFile(res, path.join(publicDir, relFallback))) return;
         return sendJson(res, 404, { error: 'Logo not found' });
+      }
+
+      const customUiMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/ui$/);
+      if (method === 'GET' && customUiMatch) {
+        const slug = customUiMatch[1];
+        const rawHtml = getCustomAppUiHtml(slug);
+        if (!rawHtml) return sendJson(res, 404, { error: 'Custom UI not generated for this app' });
+        const hydrated = injectBridgeIntoUiHtml(rawHtml, slug);
+        setSecurityHeaders(res, true);
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        });
+        res.end(hydrated);
+        return;
       }
 
       const photoUploadMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/photos$/);

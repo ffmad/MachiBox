@@ -218,7 +218,17 @@ export function listApps() {
 export function getAppSpec(slug) {
   const p = specPath(slug);
   if (!fs.existsSync(p)) return null;
-  return JSON.parse(fs.readFileSync(p, 'utf8'));
+  const spec = JSON.parse(fs.readFileSync(p, 'utf8'));
+  const uiFile = path.join(appDir(slug), 'ui.html');
+  if (fs.existsSync(uiFile)) {
+    const meta = getAppMeta(slug);
+    spec.customUi = {
+      enabled: true,
+      url: `/api/apps/${slug}/ui`,
+      ...(meta.customUi || {}),
+    };
+  }
+  return spec;
 }
 
 export function getAppMeta(slug) {
@@ -332,6 +342,7 @@ export function getAppSummary(slug) {
     statusOptions: statusField?.options || [],
     statusCounts,
     security: spec.security, // clerkPin stripped!
+    customUi: rawSpec.customUi || null,
     versions: meta.versions || [],
   };
 }
@@ -1362,4 +1373,39 @@ export function deleteApp(slug, { actorName = '課長', confirmSlug = '' } = {})
     fs.rmSync(srcDir, { recursive: true, force: true });
   }
   return { status: 200, ok: true, deletedSlug: cleanSlug, archivedAt: archivedDir };
+}
+
+/**
+ * Save a validated AI-generated bespoke standalone UI (`data/apps/<slug>/ui.html`)
+ * and record its provenance in meta.json + immutable audit.sqlite.
+ */
+export function saveCustomAppUi(
+  slug,
+  { html, provider = 'Gemini', architecture = 'interactive-map', architectureLabelJa = '', actorName = 'machibox-factory' } = {}
+) {
+  const spec = getAppSpec(slug);
+  if (!spec) throw new Error(`App not found: ${slug}`);
+  const file = path.join(appDir(slug), 'ui.html');
+  fs.writeFileSync(file, String(html || ''), 'utf8');
+  const now = new Date().toISOString();
+  const customUi = {
+    enabled: true,
+    provider: String(provider || 'Gemini'),
+    architecture: String(architecture || 'interactive-map'),
+    architectureLabelJa: String(architectureLabelJa || ''),
+    generatedAt: now,
+    bytes: Buffer.byteLength(String(html || ''), 'utf8'),
+    url: `/api/apps/${slug}/ui`,
+  };
+  const meta = getAppMeta(slug);
+  meta.customUi = customUi;
+  saveAppMeta(slug, meta);
+  appendAudit(slug, actorName, 'CUSTOM_UI_GENERATED', `Generated bespoke UI (${customUi.architecture}) via ${customUi.provider} (${customUi.bytes} bytes)`);
+  return { customUi, summary: getAppSummary(slug) };
+}
+
+export function getCustomAppUiHtml(slug) {
+  const file = path.join(appDir(slug), 'ui.html');
+  if (!fs.existsSync(file)) return null;
+  return fs.readFileSync(file, 'utf8');
 }
