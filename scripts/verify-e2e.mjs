@@ -92,9 +92,12 @@ try {
   assert.equal(findEmbeddedMyNumbers(metaDisk).length, 0, 'ZERO plaintext My Numbers allowed in meta.json on disk');
   const stagingBlocked = await get(`/api/apps/${slug}/public/records`);
   assert.equal(stagingBlocked.status, 403, 'Unapproved staging app must refuse normal live traffic with HTTP 403');
-  console.log(`[PASS 3/9] Provisioned "${slug}": 0 My Numbers on disk (prod.sqlite + meta.json), staging blocked with HTTP 403 before Ringi 承認.`);
+  const spoofedProbe = await get(`/api/apps/${slug}/public/records`, { 'X-Machibox-Probe': '1' });
+  assert.equal(spoofedProbe.status, 403, 'External spoofed X-Machibox-Probe header must NOT bypass staging 403 gate');
+  console.log(`[PASS 3/9] Provisioned "${slug}": 0 My Numbers on disk (prod.sqlite + meta.json), staging 403 holds even against spoofed probe header.`);
 
   // 4. Real 6-Probe HTTP Red-Team MUST fail RED on unhardened draft!
+  // Note: PIN_BRUTE_FORCE fails on unhardened draft because AUTH_BYPASS returns 200 (never 401/429); once auth is on, runtime ALWAYS enforces 429!
   const redBefore = await post(`/api/factory/redteam/${slug}`);
   assert.equal(redBefore.status, 200);
   assert.equal(redBefore.data.totalCount, 6);

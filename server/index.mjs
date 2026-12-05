@@ -3,6 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import QRCode from 'qrcode';
 
@@ -50,13 +51,31 @@ function verifyManagerRequest(req) {
   return hashPin(pin) === MANAGER_PIN_HASH;
 }
 
+// Ephemeral per-boot unguessable token for in-process staging red-team probes
+// (prevents Tailscale-proxied 127.0.0.1 callers from spoofing probe or rate-limit headers!)
+const INTERNAL_PROBE_TOKEN = crypto.randomBytes(24).toString('hex');
+
 // Ephemeral in-memory staging sessions for uploaded/parsed spreadsheets (local only, never sent to cloud)
 const importSessions = new Map();
 
-// Per-client Clerk PIN brute-force rate limiter (locks out with HTTP 429 after 5 failed attempts / 60s)
+// Runtime-enforced per-client PIN brute-force rate limiter (ALWAYS ON — AI spec cannot disable it!)
 const pinAttempts = new Map();
-function checkPinRateLimit(clientKey, spec) {
-  if (!spec?.security?.enablePinRateLimit) return { allowed: true };
+
+function isInternalProbe(req) {
+  const hdr = String(req.headers['x-machibox-probe'] || '');
+  if (hdr.length !== INTERNAL_PROBE_TOKEN.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(hdr), Buffer.from(INTERNAL_PROBE_TOKEN));
+}
+
+function getRateLimitKey(req, bucket = 'clerk') {
+  if (isInternalProbe(req) && req.headers['x-probe-client']) {
+    return `${bucket}:probe:${String(req.headers['x-probe-client'])}`;
+  }
+  const identity = req.headers['tailscale-user-login'] || req.socket?.remoteAddress || 'unknown';
+  return `${bucket}:${String(identity)}`;
+}
+
+function checkPinRateLimit(clientKey) {
   const now = Date.now();
   const entry = pinAttempts.get(clientKey);
   if (!entry || now - entry.windowStart > 60_000) return { allowed: true };
@@ -77,10 +96,22 @@ function recordPinFailure(clientKey) {
 function clearPinFailures(clientKey) {
   pinAttempts.delete(clientKey);
 }
-function isLoopbackProbe(req) {
-  const ip = req.socket?.remoteAddress || '';
-  const local = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
-  return local && req.headers['x-machibox-probe'] === '1';
+
+function enforceManagerAuth(req, res) {
+  const key = getRateLimitKey(req, 'manager');
+  const rl = checkPinRateLimit(key);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    sendJson(res, 429, { error: `Too many failed Manager PIN attempts. Locked out for ${rl.retryAfterSec}s.` });
+    return false;
+  }
+  if (!verifyManagerRequest(req)) {
+    recordPinFailure(key);
+    sendJson(res, 401, { error: 'Manager approval PIN required (課長決裁PINが必要です)' });
+    return false;
+  }
+  clearPinFailures(key);
+  return true;
 }
 
 function detectLanIp() {
@@ -276,9 +307,7 @@ export function createServer(options = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/settings') {
-        if (!verifyManagerRequest(req)) {
-          return sendJson(res, 401, { error: 'Manager approval PIN required to modify City Hall settings (課長決裁PINが必要です)' });
-        }
+        if (!enforceManagerAuth(req, res)) return;
         const body = await readJsonBody(req);
         if (typeof body.publicUrl === 'string') runtimePublicUrl = body.publicUrl.trim().replace(/\/$/, '');
         if (typeof body.forceReplay === 'boolean') forceReplayMode = body.forceReplay;
@@ -414,7 +443,10 @@ export function createServer(options = {}) {
       const redteamMatch = pathname.match(/^\/api\/factory\/redteam\/([a-z0-9-]+)$/);
       if (method === 'POST' && redteamMatch) {
         const slug = redteamMatch[1];
-        const report = await runRedTeamProbes(slug, internalBase, { resetRateLimitFn: clearPinFailures });
+        const report = await runRedTeamProbes(slug, internalBase, {
+          probeToken: INTERNAL_PROBE_TOKEN,
+          resetRateLimitFn: (k) => clearPinFailures(`clerk:probe:${k}`),
+        });
         return sendJson(res, 200, report);
       }
 
@@ -422,7 +454,10 @@ export function createServer(options = {}) {
       const hardenMatch = pathname.match(/^\/api\/factory\/harden\/([a-z0-9-]+)$/);
       if (method === 'POST' && hardenMatch) {
         const slug = hardenMatch[1];
-        const beforeReport = await runRedTeamProbes(slug, internalBase, { resetRateLimitFn: clearPinFailures });
+        const beforeReport = await runRedTeamProbes(slug, internalBase, {
+          probeToken: INTERNAL_PROBE_TOKEN,
+          resetRateLimitFn: (k) => clearPinFailures(`clerk:probe:${k}`),
+        });
         const failed = beforeReport.probes.filter((p) => !p.pass);
         const spec = getAppSpec(slug);
         const brainRegs = listBrainDocs().regulations;
@@ -440,7 +475,10 @@ export function createServer(options = {}) {
           `Auto-hardened ${failed.length} failed security probe(s): ${failed.map((f) => f.id).join(', ')}`
         );
 
-        const afterReport = await runRedTeamProbes(slug, internalBase, { resetRateLimitFn: clearPinFailures });
+        const afterReport = await runRedTeamProbes(slug, internalBase, {
+          probeToken: INTERNAL_PROBE_TOKEN,
+          resetRateLimitFn: (k) => clearPinFailures(`clerk:probe:${k}`),
+        });
         return sendJson(res, 200, {
           mode: fix.mode,
           provider: fix.provider,
@@ -456,12 +494,13 @@ export function createServer(options = {}) {
       // === Step 5: Ringi / Kairan Approval Gate (Requires Manager PIN -> Hanko 承認 Stamp -> Publish Live + QR) ===
       const approveMatch = pathname.match(/^\/api\/factory\/approve\/([a-z0-9-]+)$/);
       if (method === 'POST' && approveMatch) {
-        if (!verifyManagerRequest(req)) {
-          return sendJson(res, 401, { error: 'Invalid Manager PIN — 課長の決裁PINが必要です (Separation of Duties)' });
-        }
+        if (!enforceManagerAuth(req, res)) return;
         const slug = approveMatch[1];
         const body = await readJsonBody(req);
-        const probeReport = await runRedTeamProbes(slug, internalBase, { resetRateLimitFn: clearPinFailures });
+        const probeReport = await runRedTeamProbes(slug, internalBase, {
+          probeToken: INTERNAL_PROBE_TOKEN,
+          resetRateLimitFn: (k) => clearPinFailures(`clerk:probe:${k}`),
+        });
         if (!probeReport.allPassed) {
           return sendJson(res, 400, {
             error: 'Cannot stamp 承認 while security probes are failing! Run Auto-Harden first.',
@@ -575,7 +614,7 @@ export function createServer(options = {}) {
           role: 'public',
           search: url.searchParams.get('search') || '',
           district: url.searchParams.get('district') || '',
-          allowStagingProbe: isLoopbackProbe(req),
+          allowStagingProbe: isInternalProbe(req),
         });
         return sendJson(res, result.status, result);
       }
@@ -583,9 +622,8 @@ export function createServer(options = {}) {
       const clerkRecordsMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/clerk\/records$/);
       if (method === 'GET' && clerkRecordsMatch) {
         const slug = clerkRecordsMatch[1];
-        const spec = getAppSpec(slug);
-        const clientKey = String(req.headers['x-probe-client'] || req.socket?.remoteAddress || 'local');
-        const rl = checkPinRateLimit(clientKey, spec);
+        const clientKey = getRateLimitKey(req, 'clerk');
+        const rl = checkPinRateLimit(clientKey);
         if (!rl.allowed) {
           res.setHeader('Retry-After', String(rl.retryAfterSec));
           return sendJson(res, 429, { error: `Too many failed PIN attempts. Locked out for ${rl.retryAfterSec}s.` });
@@ -596,7 +634,7 @@ export function createServer(options = {}) {
           pin,
           search: url.searchParams.get('search') || '',
           district: url.searchParams.get('district') || '',
-          allowStagingProbe: isLoopbackProbe(req),
+          allowStagingProbe: isInternalProbe(req),
         });
         if (result.status === 401) recordPinFailure(clientKey);
         else if (result.status === 200) clearPinFailures(clientKey);
@@ -606,19 +644,35 @@ export function createServer(options = {}) {
       const createRecMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/records$/);
       if (method === 'POST' && createRecMatch) {
         const slug = createRecMatch[1];
+        const clientKey = getRateLimitKey(req, 'clerk');
+        const rl = checkPinRateLimit(clientKey);
+        if (!rl.allowed) {
+          res.setHeader('Retry-After', String(rl.retryAfterSec));
+          return sendJson(res, 429, { error: `Too many failed PIN attempts. Locked out for ${rl.retryAfterSec}s.` });
+        }
         const body = await readJsonBody(req);
         const pin = req.headers['x-clerk-pin'] || '';
         const result = createRecord(slug, body, { pin });
+        if (result.status === 401) recordPinFailure(clientKey);
+        else if (result.status === 201) clearPinFailures(clientKey);
         return sendJson(res, result.status, result);
       }
 
       const updateRecMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/records\/(\d+)$/);
       if (method === 'PATCH' && updateRecMatch) {
         const slug = updateRecMatch[1];
+        const clientKey = getRateLimitKey(req, 'clerk');
+        const rl = checkPinRateLimit(clientKey);
+        if (!rl.allowed) {
+          res.setHeader('Retry-After', String(rl.retryAfterSec));
+          return sendJson(res, 429, { error: `Too many failed PIN attempts. Locked out for ${rl.retryAfterSec}s.` });
+        }
         const id = updateRecMatch[2];
         const body = await readJsonBody(req);
         const pin = req.headers['x-clerk-pin'] || '';
         const result = updateRecord(slug, id, body, { pin });
+        if (result.status === 401) recordPinFailure(clientKey);
+        else if (result.status === 200) clearPinFailures(clientKey);
         return sendJson(res, result.status, result);
       }
 
@@ -655,9 +709,7 @@ export function createServer(options = {}) {
 
       const day2ApplyMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/day2\/apply$/);
       if (method === 'POST' && day2ApplyMatch) {
-        if (!verifyManagerRequest(req)) {
-          return sendJson(res, 401, { error: 'Manager PIN required to stamp 承認 & apply Day-2 migration (課長決裁PINが必要です)' });
-        }
+        if (!enforceManagerAuth(req, res)) return;
         const slug = day2ApplyMatch[1];
         const body = await readJsonBody(req);
         if (!body.plan) return sendJson(res, 400, { error: 'Migration plan is required' });
@@ -666,7 +718,10 @@ export function createServer(options = {}) {
           plan: body.plan,
           approverName: MANAGER_NAME_BY_ROLE,
         });
-        const probeReport = await runRedTeamProbes(slug, internalBase, { resetRateLimitFn: clearPinFailures });
+        const probeReport = await runRedTeamProbes(slug, internalBase, {
+          probeToken: INTERNAL_PROBE_TOKEN,
+          resetRateLimitFn: (k) => clearPinFailures(`clerk:probe:${k}`),
+        });
         if (!probeReport.allPassed) {
           rollbackApp(slug, prevVer, 'machibox-safety-guard');
           return sendJson(res, 400, {
@@ -684,9 +739,7 @@ export function createServer(options = {}) {
 
       const rollbackMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/rollback$/);
       if (method === 'POST' && rollbackMatch) {
-        if (!verifyManagerRequest(req)) {
-          return sendJson(res, 401, { error: 'Manager PIN required to roll back production schema (課長決裁PINが必要です)' });
-        }
+        if (!enforceManagerAuth(req, res)) return;
         const slug = rollbackMatch[1];
         const body = await readJsonBody(req);
         const summary = rollbackApp(slug, body.targetVersion, MANAGER_NAME_BY_ROLE);

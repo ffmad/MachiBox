@@ -19,9 +19,8 @@ import {
  * 6. AUDIT_AND_CSP       — Verifies real audit.sqlite row append + strict zero-egress CSP header
  */
 
-const PROBE_HDR = { 'X-Machibox-Probe': '1' };
-
-export async function runRedTeamProbes(slug, baseUrl, { resetRateLimitFn } = {}) {
+export async function runRedTeamProbes(slug, baseUrl, { probeToken = '', resetRateLimitFn } = {}) {
+  const PROBE_HDR = probeToken ? { 'X-Machibox-Probe': probeToken } : {};
   const spec = getAppSpec(slug);
   if (!spec) throw new Error(`App not found: ${slug}`);
 
