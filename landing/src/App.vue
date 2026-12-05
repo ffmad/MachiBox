@@ -62,7 +62,7 @@ function handleVerified(email) {
 }
 
 function quickVerifyDemo() {
-  verifiedEmail.value = 'sato.k@niseko.lg.jp';
+  verifiedEmail.value = 'sato@niseko.machibox.jp';
 }
 
 async function connectToNisekoStudio() {
@@ -71,7 +71,7 @@ async function connectToNisekoStudio() {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'sato.k@niseko.lg.jp', pin: '8888' }),
+      body: JSON.stringify({ email: 'sato@niseko.machibox.jp', pin: '8888' }),
     });
   } catch {}
   window.location.href = '/studio';

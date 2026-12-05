@@ -19,7 +19,7 @@ const errorMsg = ref('');
 const codeFocus = ref(null);
 const doneFocus = ref(null);
 
-const DEMO_EMAIL = 'sato.k@niseko.lg.jp';
+const DEMO_EMAIL = 'sato@niseko.machibox.jp';
 const DEMO_CODE = '641205';
 const connecting = ref(false);
 
@@ -71,7 +71,7 @@ async function confirmCode() {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'sato.k@niseko.lg.jp', pin: '8888' }),
+      body: JSON.stringify({ email: 'sato@niseko.machibox.jp', pin: '8888' }),
     }).catch(() => {});
   } finally {
     connecting.value = false;
