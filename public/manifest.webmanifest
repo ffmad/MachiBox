@@ -1,0 +1,16 @@
+{
+  "name": "MachiBox — 町役場ソフトウェアファクトリー",
+  "short_name": "MachiBox",
+  "description": "A software factory in a box for Japanese town halls — Kami-Excel to verified local SQLite PWA.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF7F2",
+  "theme_color": "#1B2A4A",
+  "icons": [
+    {
+      "src": "/mascots/machibako-happy.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

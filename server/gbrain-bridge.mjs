@@ -1,17 +1,43 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-
-const execFileAsync = promisify(execFile);
+import { createGBrainClient } from '../gbrain-engine/client.mjs';
 
 /**
  * Local Municipal Knowledge Brain bridge.
- * Reads GBrain-formatted Markdown (YAML frontmatter + [[wikilinks]]) from ./brain/
- * and integrates with installed garrytan/gbrain (PGLite hybrid search) when available.
+ * Uses REAL garrytan/gbrain (embedded PGLite + CJK FTS + [[wikilinks]] graph) via
+ * gbrain-engine/client.mjs when binary is installed, with seamless Markdown-graph fallback.
  */
 
 const BRAIN_DIR = path.resolve(process.cwd(), 'brain');
+const GBRAIN_BIN = path.resolve(process.cwd(), 'gbrain-engine/bin/gbrain');
+
+let gbrainClient = null;
+let gbrainReady = false;
+let gbrainLastStats = null;
+
+function hasGbrainBinary() {
+  return fs.existsSync(GBRAIN_BIN);
+}
+
+async function getClient() {
+  if (!hasGbrainBinary()) return null;
+  if (!gbrainClient) {
+    gbrainClient = createGBrainClient();
+  }
+  if (!gbrainReady) {
+    await gbrainClient.ensureInitialized();
+    // Auto-import brain/ on first use if PGLite has 0 pages
+    const stats = await gbrainClient.getStats().catch(() => null);
+    gbrainLastStats = stats;
+    const pageCount = stats?.pages ?? stats?.total_pages ?? 0;
+    if (pageCount === 0 && fs.existsSync(BRAIN_DIR)) {
+      await gbrainClient.importDir().catch(() => {});
+      gbrainLastStats = await gbrainClient.getStats().catch(() => stats);
+    }
+    gbrainReady = true;
+  }
+  return gbrainClient;
+}
 
 function parseFrontmatter(raw) {
   const m = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
@@ -90,39 +116,23 @@ export function listBrainDocs() {
   };
 }
 
-let cachedGbrainCmd = undefined;
-
-async function detectGbrainBinary() {
-  if (cachedGbrainCmd !== undefined) return cachedGbrainCmd;
-  const candidates = [
-    path.resolve(process.cwd(), 'gbrain-engine/bin/gbrain.mjs'),
-    path.resolve(process.cwd(), 'gbrain-engine/node_modules/.bin/gbrain'),
-    path.resolve(process.cwd(), 'node_modules/.bin/gbrain'),
-    'gbrain',
-  ];
-  for (const bin of candidates) {
+export async function getGbrainStatus() {
+  const { totalDocs, useCases, regulations, appLogs } = listBrainDocs();
+  const hasBin = hasGbrainBinary();
+  let pgliteStats = gbrainLastStats;
+  if (hasBin && !pgliteStats) {
     try {
-      if (bin !== 'gbrain' && !fs.existsSync(bin)) continue;
-      await execFileAsync(bin, ['--version'], { timeout: 3000 });
-      cachedGbrainCmd = bin;
-      return bin;
+      const client = await getClient();
+      pgliteStats = await client.getStats();
+      gbrainLastStats = pgliteStats;
     } catch {
-      // try next
+      // ignore
     }
   }
-  cachedGbrainCmd = null;
-  return null;
-}
-
-export async function getGbrainStatus() {
-  const bin = await detectGbrainBinary();
-  const { totalDocs, useCases, regulations, appLogs } = listBrainDocs();
-  const pgliteDir = path.resolve(process.cwd(), 'gbrain-data');
-  const pgliteInitialized = fs.existsSync(pgliteDir) && fs.readdirSync(pgliteDir).length > 0;
   return {
-    engine: bin ? 'garrytan/gbrain (PGLite)' : 'MachiBox GBrain Markdown Graph',
-    binaryPath: bin,
-    pgliteInitialized,
+    engine: hasBin ? 'garrytan/gbrain v0.60 (PGLite + CJK FTS + Graph)' : 'MachiBox GBrain Markdown Graph',
+    nativeGbrainInstalled: hasBin,
+    pgliteStats,
     brainDir: BRAIN_DIR,
     counts: {
       total: totalDocs,
@@ -133,28 +143,65 @@ export async function getGbrainStatus() {
   };
 }
 
-export async function queryBrain(queryText, limit = 5) {
-  const docs = walkMarkdown(BRAIN_DIR);
-  const bin = await detectGbrainBinary();
+export async function reindexGbrain() {
+  if (!hasGbrainBinary()) return { ok: false, engine: 'fallback' };
+  const client = await getClient();
+  const receipt = await client.importDir();
+  const stats = await client.getStats();
+  gbrainLastStats = stats;
+  return { ok: true, engine: 'garrytan/gbrain (PGLite)', receipt, stats };
+}
 
-  // Attempt native garrytan/gbrain hybrid query first if binary & PGLite index exist
-  if (bin && fs.existsSync(path.resolve(process.cwd(), 'gbrain-data'))) {
+export async function queryBrain(queryText, limit = 6) {
+  const docs = walkMarkdown(BRAIN_DIR);
+  const docsBySlug = new Map(docs.map((d) => [d.slug, d]));
+
+  // 1. Try REAL garrytan/gbrain PGLite search first!
+  if (hasGbrainBinary()) {
     try {
-      const { stdout } = await execFileAsync(bin, ['query', queryText, '--json', '--limit', String(limit)], {
-        cwd: process.cwd(),
-        env: { ...process.env, GBRAIN_DIR: BRAIN_DIR, GBRAIN_DATA_DIR: path.resolve(process.cwd(), 'gbrain-data') },
-        timeout: 6000,
-      });
-      const parsed = JSON.parse(stdout);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return { engine: 'garrytan/gbrain (PGLite)', query: queryText, results: parsed };
+      const client = await getClient();
+      const rawRes = await client.search(queryText, { limit });
+      const hitsArr = Array.isArray(rawRes) ? rawRes : rawRes?.results || rawRes?.hits || [];
+      if (hitsArr.length > 0) {
+        const mapped = hitsArr.map((h) => {
+          const slug = (h.slug || h.page_slug || '').replace(/\.md$/, '');
+          const local = docsBySlug.get(slug);
+          return {
+            slug,
+            title: local?.title || h.title || slug,
+            type: local?.type || h.type || 'note',
+            category: local?.category || 'municipal',
+            piiLevel: local?.piiLevel || 'medium',
+            myNumberRisk: local?.myNumberRisk || false,
+            offlineRequired: local?.offlineRequired || false,
+            tags: local?.tags || [],
+            wikilinks: local?.wikilinks || [],
+            score: h.score ?? h.rank ?? 1,
+            evidence: h.evidence || 'pglite_fts',
+            excerpt: h.snippet || h.excerpt || local?.excerpt || '',
+          };
+        });
+        const linkedSlugs = new Set();
+        for (const hit of mapped) {
+          for (const wl of hit.wikilinks || []) linkedSlugs.add(wl);
+        }
+        const linkedRegulations = docs
+          .filter((d) => linkedSlugs.has(d.slug) && !mapped.some((m) => m.slug === d.slug))
+          .map(({ body, ...rest }) => rest);
+
+        return {
+          engine: 'garrytan/gbrain v0.60 (PGLite + CJK FTS)',
+          query: queryText,
+          results: mapped,
+          linkedRegulations,
+        };
       }
-    } catch {
-      // Graceful fallback to local Markdown graph traversal below
+    } catch (err) {
+      console.warn('[MachiBox GBrain] PGLite search fallback:', err.message);
     }
   }
 
-  // Deterministic local Markdown + [[wikilink]] graph scoring
+  // 2. Deterministic local Markdown + [[wikilinks]] graph fallback
   const tokens = String(queryText || '')
     .toLowerCase()
     .split(/[\s,、。・\/_-]+/)
@@ -168,7 +215,6 @@ export async function queryBrain(queryText, limit = 5) {
       if (doc.tags.some((t) => t.toLowerCase().includes(tok))) score += 4;
       if (hay.includes(tok)) score += 2;
     }
-    // Always boost key evacuation / regulation docs slightly if query matches municipal PII
     if (/避難|要支援|evac|roster|名簿/i.test(queryText) && /evac|避難/i.test(doc.title + doc.slug)) score += 10;
     if (/マイナンバー|pii|個人|安全|security/i.test(queryText) && doc.type === 'regulation') score += 5;
     return { ...doc, score };
@@ -178,20 +224,19 @@ export async function queryBrain(queryText, limit = 5) {
   const top = scored.filter((d) => d.score > 0).slice(0, limit);
   const finalHits = top.length > 0 ? top : docs.slice(0, limit);
 
-  // Follow 1-hop [[wikilinks]] to pull linked regulations automatically
   const linkedSlugs = new Set();
   for (const hit of finalHits) {
     for (const wl of hit.wikilinks) linkedSlugs.add(wl);
   }
-  const linkedRegulations = docs.filter(
-    (d) => linkedSlugs.has(d.slug) && !finalHits.some((h) => h.slug === d.slug)
-  );
+  const linkedRegulations = docs
+    .filter((d) => linkedSlugs.has(d.slug) && !finalHits.some((h) => h.slug === d.slug))
+    .map(({ body, ...rest }) => rest);
 
   return {
-    engine: bin ? 'garrytan/gbrain + Markdown Graph' : 'GBrain Markdown + [[wikilinks]] Graph',
+    engine: 'GBrain Markdown + [[wikilinks]] Graph',
     query: queryText,
     results: finalHits.map(({ body, ...rest }) => rest),
-    linkedRegulations: linkedRegulations.map(({ body, ...rest }) => rest),
+    linkedRegulations,
   };
 }
 
@@ -203,18 +248,16 @@ export function recordAppInBrain(appSlug, spec, summaryNote) {
   const piiFields = (spec.fields || []).filter((f) => f.pii !== 'none').map((f) => f.slug);
   const content = `---
 id: app-${appSlug}
-type: municipal-app
+type: project
 title: "${spec.titleJa} (${spec.titleEn})"
-slug: ${appSlug}
-version: ${spec.version || 1}
-theme: ${spec.theme || 'civic-paper'}
-updated_at: ${now}
+aliases: ["${spec.titleJa}", "${appSlug}"]
 tags: [machibox, deployed-app, local-sqlite, pwa]
 related: ["[[regulations/my-number-act]]", "[[regulations/appi-local-gov]]", "[[regulations/three-layer-separation]]"]
 ---
 
 # ${spec.titleJa} (${spec.titleEn})
 
+## State
 - **App Slug:** \`${appSlug}\`
 - **Version:** v${spec.version || 1}
 - **PII-Protected Columns:** ${piiFields.length ? piiFields.join(', ') : 'None'}
@@ -223,7 +266,18 @@ related: ["[[regulations/my-number-act]]", "[[regulations/appi-local-gov]]", "[[
 
 ## Active Fields
 ${(spec.fields || []).map((f) => `- \`${f.slug}\` (${f.label}) — type: \`${f.type}\`, pii: \`${f.pii}\`, public: \`${f.publicVisibility}\``).join('\n')}
+
+---
+
+## Timeline
+- **${now.slice(0, 10)}** | MachiBox Ringi Gate — ${summaryNote}
 `;
   fs.writeFileSync(mdPath, content, 'utf8');
+  // Background incremental sync to PGLite if installed
+  if (hasGbrainBinary()) {
+    getClient()
+      .then((c) => c?.importDir())
+      .catch(() => {});
+  }
   return mdPath;
 }

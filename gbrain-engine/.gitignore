@@ -1,0 +1,4 @@
+# Provenance-verified standalone binary (~274 MB); regenerate via `bash gbrain-engine/install.sh`
+bin/gbrain
+bin/.gbrain-install.*
+home/

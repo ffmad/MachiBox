@@ -1,0 +1,803 @@
+<script setup>
+import { ref, computed, onMounted, onUnmounted } from 'vue';
+import MachibakoSays from '../components/MachibakoSays.vue';
+
+const props = defineProps({
+  slug: { type: String, required: true },
+});
+
+const lang = ref('ja');
+const role = ref('public'); // 'public' | 'clerk'
+const clerkPin = ref('');
+const pinError = ref('');
+const pinVerified = ref(false);
+const showPinModal = ref(false);
+
+const spec = ref(null);
+const records = ref([]);
+const loading = ref(true);
+const loadError = ref('');
+const isOffline = ref(!navigator.onLine);
+const usedOfflineCache = ref(false);
+
+const search = ref('');
+const selectedDistrict = ref('');
+const showAddModal = ref(false);
+const newRecord = ref({});
+const saveMsg = ref('');
+const saveError = ref('');
+const updatingId = ref(null);
+
+const CACHE_KEY = computed(() => `machibox_cache_${props.slug}_${role.value}`);
+
+const themeClass = computed(() => `theme-${spec.value?.theme || 'civic-paper'}`);
+
+const districts = computed(() => {
+  const df = spec.value?.districtField;
+  if (!df) return [];
+  const set = new Set(records.value.map((r) => r[df]).filter(Boolean));
+  return [...set];
+});
+
+const filteredRecords = computed(() => {
+  return records.value.filter((r) => {
+    if (selectedDistrict.value && spec.value?.districtField && r[spec.value.districtField] !== selectedDistrict.value) {
+      return false;
+    }
+    if (search.value.trim()) {
+      const q = search.value.trim().toLowerCase();
+      return Object.values(r).some((v) => String(v ?? '').toLowerCase().includes(q));
+    }
+    return true;
+  });
+});
+
+const statusField = computed(() => spec.value?.fields?.find((f) => f.slug === 'evacuation_status' || f.slug === 'status'));
+
+const mascotLine = computed(() => {
+  if (isOffline.value) {
+    return lang.value === 'ja'
+      ? '通信が切れていますが、役場Mac Miniのローカルキャッシュで稼働中です！'
+      : 'Offline mode active — running smoothly from local PWA cache!';
+  }
+  if (role.value === 'clerk' && pinVerified.value) {
+    return lang.value === 'ja'
+      ? '職員モード認証済みです。現場から1タップで安否・支援状況を更新できます。'
+      : 'Clerk PIN verified. Tap any status button to update field records directly in local SQLite.';
+  }
+  return lang.value === 'ja'
+    ? '公開ビューでは氏名・電話番号・医療情報を自動マスクしています。職員は右上でPIN認証してください。'
+    : 'Public view auto-masks names, phone numbers & sensitive health notes. Tap Clerk Mode to unlock with PIN.';
+});
+
+async function fetchRecords() {
+  loading.value = true;
+  loadError.value = '';
+  usedOfflineCache.value = false;
+
+  const endpoint =
+    role.value === 'clerk'
+      ? `/api/apps/${props.slug}/clerk/records`
+      : `/api/apps/${props.slug}/public/records`;
+
+  try {
+    const headers = {};
+    if (role.value === 'clerk') headers['X-Clerk-Pin'] = clerkPin.value;
+    const res = await fetch(endpoint, { headers });
+    const data = await res.json();
+
+    if (res.status === 401) {
+      pinVerified.value = false;
+      pinError.value = lang.value === 'ja' ? 'PINが正しくありません（デモ用初期PIN: 2026）' : 'Invalid Clerk PIN (demo PIN: 2026)';
+      showPinModal.value = true;
+      loading.value = false;
+      return;
+    }
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+
+    spec.value = data.spec;
+    records.value = data.records || [];
+    if (role.value === 'clerk') {
+      pinVerified.value = true;
+      showPinModal.value = false;
+      pinError.value = '';
+    }
+    // Persist snapshot locally for earthquake/offline survival!
+    try {
+      localStorage.setItem(CACHE_KEY.value, JSON.stringify({ spec: data.spec, records: data.records, cachedAt: new Date().toISOString() }));
+    } catch {}
+  } catch (err) {
+    // Offline survival fallback!
+    const cachedRaw = localStorage.getItem(CACHE_KEY.value);
+    if (cachedRaw) {
+      const cached = JSON.parse(cachedRaw);
+      spec.value = cached.spec;
+      records.value = cached.records || [];
+      usedOfflineCache.value = true;
+    } else {
+      loadError.value = err.message;
+    }
+  } finally {
+    loading.value = false;
+  }
+}
+
+function switchToPublic() {
+  role.value = 'public';
+  fetchRecords();
+}
+
+function openClerkLogin() {
+  if (pinVerified.value) {
+    role.value = 'clerk';
+    fetchRecords();
+  } else {
+    pinError.value = '';
+    showPinModal.value = true;
+  }
+}
+
+async function submitPin() {
+  role.value = 'clerk';
+  await fetchRecords();
+}
+
+async function quickUpdateStatus(record, newStatus) {
+  if (role.value !== 'clerk' || !pinVerified.value || !statusField.value) return;
+  updatingId.value = record.id;
+  try {
+    const res = await fetch(`/api/apps/${props.slug}/records/${record.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Clerk-Pin': clerkPin.value,
+      },
+      body: JSON.stringify({ [statusField.value.slug]: newStatus }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Update failed');
+    const idx = records.value.findIndex((r) => r.id === record.id);
+    if (idx !== -1) records.value[idx] = data.record;
+  } catch (err) {
+    alert(err.message);
+  } finally {
+    updatingId.value = null;
+  }
+}
+
+async function updateCustomField(record, fieldSlug, value) {
+  if (role.value !== 'clerk' || !pinVerified.value) return;
+  updatingId.value = record.id;
+  try {
+    const res = await fetch(`/api/apps/${props.slug}/records/${record.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Clerk-Pin': clerkPin.value,
+      },
+      body: JSON.stringify({ [fieldSlug]: value }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Update failed');
+    const idx = records.value.findIndex((r) => r.id === record.id);
+    if (idx !== -1) records.value[idx] = data.record;
+  } catch (err) {
+    alert(err.message);
+  } finally {
+    updatingId.value = null;
+  }
+}
+
+function openAddRecord() {
+  saveError.value = '';
+  saveMsg.value = '';
+  const blank = {};
+  for (const f of spec.value?.fields || []) {
+    blank[f.slug] = f.options?.[0] || '';
+  }
+  newRecord.value = blank;
+  showAddModal.value = true;
+}
+
+async function createNewRecord() {
+  saveError.value = '';
+  try {
+    const res = await fetch(`/api/apps/${props.slug}/records`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Clerk-Pin': clerkPin.value,
+      },
+      body: JSON.stringify(newRecord.value),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to save');
+    records.value.unshift(data.record);
+    showAddModal.value = false;
+  } catch (err) {
+    saveError.value = err.message;
+  }
+}
+
+function onOnline() {
+  isOffline.value = false;
+  fetchRecords();
+}
+function onOffline() {
+  isOffline.value = true;
+}
+
+onMounted(() => {
+  // Bind dedicated PWA manifest for this generated municipal app!
+  const link = document.getElementById('pwa-manifest-link');
+  if (link) link.setAttribute('href', `/api/apps/${props.slug}/manifest.webmanifest`);
+  window.addEventListener('online', onOnline);
+  window.addEventListener('offline', onOffline);
+  fetchRecords();
+});
+
+onUnmounted(() => {
+  window.removeEventListener('online', onOnline);
+  window.removeEventListener('offline', onOffline);
+});
+</script>
+
+<template>
+  <div class="pwa-shell" :class="themeClass">
+    <header class="pwa-header">
+      <div class="pwa-header-inner">
+        <div>
+          <div class="pwa-kicker">
+            <a href="/" class="back-link">← MachiBox</a>
+            <span>·</span>
+            <span>v{{ spec?.version || 1 }}</span>
+            <span>·</span>
+            <span>{{ spec?.departmentJa || '町役場' }}</span>
+          </div>
+          <h1 class="pwa-title">
+            {{ lang === 'ja' ? (spec?.titleJa || slug) : (spec?.titleEn || slug) }}
+          </h1>
+        </div>
+
+        <div class="pwa-actions">
+          <button class="lang-btn" @click="lang = lang === 'ja' ? 'en' : 'ja'">
+            {{ lang === 'ja' ? 'EN' : '日本語' }}
+          </button>
+          <div class="role-toggle">
+            <button
+              class="role-pill"
+              :class="{ active: role === 'public' }"
+              @click="switchToPublic"
+            >
+              {{ lang === 'ja' ? '公開ビュー' : 'Public' }}
+            </button>
+            <button
+              class="role-pill"
+              :class="{ active: role === 'clerk' && pinVerified }"
+              @click="openClerkLogin"
+            >
+              🔒 {{ lang === 'ja' ? '職員モード' : 'Clerk PIN' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="pwa-main">
+      <!-- Offline Survival Banner -->
+      <div v-if="isOffline || usedOfflineCache" class="offline-banner">
+        <strong>📡 {{ lang === 'ja' ? 'オフライン稼働中（ローカルキャッシュ）' : 'OFFLINE MODE — Local PWA Cache Active' }}</strong>
+        <span>{{ lang === 'ja' ? '停電・通信断でも役場Mac Miniから同期済みの名簿を閲覧できます。' : 'No internet required. Showing locally cached municipal records.' }}</span>
+      </div>
+
+      <!-- Talkative Machibako Header Strip -->
+      <div class="card companion-strip">
+        <MachibakoSays
+          :pose="isOffline ? 'working' : role === 'clerk' && pinVerified ? 'happy' : 'working'"
+          :say="mascotLine"
+          :subsay="lang === 'ja' ? `保存先: 役場Mac Mini (data/apps/${slug}/prod.sqlite) · 全${records.length}件` : `Storage: City Hall Mac Mini (data/apps/${slug}/prod.sqlite) · ${records.length} records`"
+          :size="76"
+          :clickable="false"
+        />
+      </div>
+
+      <!-- Search + District Filter + Add Record -->
+      <div class="toolbar">
+        <input
+          v-model="search"
+          type="search"
+          class="search-input"
+          :placeholder="lang === 'ja' ? '氏名・地区・区分で検索...' : 'Search by name, district, support need...'"
+        />
+        <select v-if="districts.length" v-model="selectedDistrict" class="district-select">
+          <option value="">{{ lang === 'ja' ? 'すべての地区' : 'All Districts' }}</option>
+          <option v-for="d in districts" :key="d" :value="d">{{ d }}</option>
+        </select>
+        <button v-if="role === 'clerk' && pinVerified" class="btn btn-primary" @click="openAddRecord">
+          ＋ {{ lang === 'ja' ? '新規登録' : 'Add Record' }}
+        </button>
+      </div>
+
+      <!-- Status Summary Badges -->
+      <div v-if="statusField" class="summary-strip">
+        <div class="stat-pill">
+          <span class="stat-label">{{ lang === 'ja' ? '表示件数' : 'Shown' }}</span>
+          <strong class="stat-num">{{ filteredRecords.length }}</strong>
+        </div>
+        <div
+          v-for="opt in statusField.options || []"
+          :key="opt"
+          class="stat-pill"
+        >
+          <span class="stat-label">{{ opt }}</span>
+          <strong class="stat-num">{{ filteredRecords.filter((r) => r[statusField.slug] === opt).length }}</strong>
+        </div>
+      </div>
+
+      <div v-if="loading" class="card empty-state">
+        {{ lang === 'ja' ? 'ローカルSQLiteから読み込み中...' : 'Loading from local SQLite...' }}
+      </div>
+      <div v-else-if="loadError" class="card error-state">
+        {{ loadError }}
+      </div>
+
+      <!-- 50+ Readable Mobile-First Record Cards -->
+      <div v-else class="records-grid">
+        <article v-for="rec in filteredRecords" :key="rec.id" class="card record-card">
+          <div class="record-top">
+            <div>
+              <div class="record-name">
+                {{ rec[spec?.primaryDisplayField || 'full_name'] || `#${rec.id}` }}
+              </div>
+              <div v-if="spec?.districtField && rec[spec.districtField]" class="record-district">
+                📍 {{ rec[spec.districtField] }}
+              </div>
+            </div>
+            <span
+              v-if="statusField"
+              class="badge"
+              :class="{
+                'badge-green': /完了/.test(rec[statusField.slug] || ''),
+                'badge-red': /緊急/.test(rec[statusField.slug] || ''),
+                'badge-amber': /向かい|確認中/.test(rec[statusField.slug] || ''),
+                'badge-indigo': !/完了|緊急|向かい|確認中/.test(rec[statusField.slug] || ''),
+              }"
+            >
+              {{ rec[statusField.slug] || '未確認' }}
+            </span>
+          </div>
+
+          <dl class="field-list">
+            <template v-for="f in (spec?.fields || [])" :key="f.slug">
+              <div
+                v-if="f.slug !== spec?.primaryDisplayField && f.slug !== spec?.districtField && f.slug !== statusField?.slug"
+                class="field-row"
+              >
+                <dt>
+                  {{ f.label }}
+                  <span v-if="f.pii !== 'none'" class="pii-mini">{{ f.pii }}</span>
+                </dt>
+                <dd>
+                  <!-- Allow clerk to edit newly migrated Day-2 select fields inline! -->
+                  <select
+                    v-if="role === 'clerk' && pinVerified && f.type === 'select' && f.options?.length"
+                    :value="rec[f.slug]"
+                    class="inline-select"
+                    :disabled="updatingId === rec.id"
+                    @change="updateCustomField(rec, f.slug, $event.target.value)"
+                  >
+                    <option v-if="!f.options.includes(rec[f.slug])" :value="rec[f.slug]">{{ rec[f.slug] || '未設定' }}</option>
+                    <option v-for="opt in f.options" :key="opt" :value="opt">{{ opt }}</option>
+                  </select>
+                  <span v-else :class="{ 'masked-text': role === 'public' && f.publicVisibility !== 'public' }">
+                    {{ rec[f.slug] || '—' }}
+                  </span>
+                </dd>
+              </div>
+            </template>
+          </dl>
+
+          <!-- 1-Tap Field Status Controls for Clerks -->
+          <div v-if="role === 'clerk' && pinVerified && statusField" class="status-actions">
+            <button
+              v-for="opt in statusField.options || []"
+              :key="opt"
+              class="status-tap-btn"
+              :class="{ active: rec[statusField.slug] === opt }"
+              :disabled="updatingId === rec.id"
+              @click="quickUpdateStatus(rec, opt)"
+            >
+              {{ opt }}
+            </button>
+          </div>
+        </article>
+      </div>
+    </main>
+
+    <!-- Clerk PIN Modal -->
+    <div v-if="showPinModal" class="modal-backdrop" @click.self="showPinModal = false">
+      <div class="card modal-card">
+        <h2>🔒 {{ lang === 'ja' ? '職員PIN認証' : 'Clerk PIN Verification' }}</h2>
+        <p class="modal-sub">
+          {{ lang === 'ja' ? '氏名・電話番号・要配慮情報を閲覧・更新するには4桁の職員PINを入力してください。（デモPIN: 2026）' : 'Enter the 4-digit municipal clerk PIN to unlock unmasked citizen PII and field editing. (Demo PIN: 2026)' }}
+        </p>
+        <input
+          v-model="clerkPin"
+          type="password"
+          inputmode="numeric"
+          maxlength="8"
+          class="pin-input"
+          placeholder="2026"
+          @keyup.enter="submitPin"
+        />
+        <p v-if="pinError" class="err-msg">{{ pinError }}</p>
+        <div class="modal-footer">
+          <button class="btn btn-outline" @click="showPinModal = false; role = 'public'">
+            {{ lang === 'ja' ? 'キャンセル' : 'Cancel' }}
+          </button>
+          <button class="btn btn-primary" @click="submitPin">
+            {{ lang === 'ja' ? '認証して開く' : 'Unlock Roster' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Add Record Modal -->
+    <div v-if="showAddModal" class="modal-backdrop" @click.self="showAddModal = false">
+      <div class="card modal-card">
+        <h2>＋ {{ lang === 'ja' ? '新規住民レコード登録' : 'Add Municipal Record' }}</h2>
+        <div class="form-stack">
+          <label v-for="f in spec?.fields || []" :key="f.slug" class="form-field">
+            <span>{{ f.label }}</span>
+            <select v-if="f.type === 'select' && f.options?.length" v-model="newRecord[f.slug]" class="text-input">
+              <option v-for="opt in f.options" :key="opt" :value="opt">{{ opt }}</option>
+            </select>
+            <input v-else v-model="newRecord[f.slug]" :type="f.type === 'date' ? 'date' : 'text'" class="text-input" />
+          </label>
+        </div>
+        <p v-if="saveError" class="err-msg">{{ saveError }}</p>
+        <div class="modal-footer">
+          <button class="btn btn-outline" @click="showAddModal = false">{{ lang === 'ja' ? '閉じる' : 'Close' }}</button>
+          <button class="btn btn-primary" @click="createNewRecord">{{ lang === 'ja' ? 'SQLiteに保存' : 'Save to Local SQLite' }}</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.pwa-shell {
+  min-height: 100vh;
+  background: var(--app-bg, var(--bg-washi));
+}
+
+.pwa-header {
+  background: var(--app-header, var(--indigo));
+  color: #fff;
+  padding: 16px 20px;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+}
+
+.pwa-header-inner {
+  max-width: 1040px;
+  margin: 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pwa-kicker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  opacity: 0.85;
+}
+
+.back-link {
+  color: #fff;
+  text-decoration: underline;
+  font-weight: 700;
+}
+
+.pwa-title {
+  margin: 2px 0 0;
+  font-size: 21px;
+  font-weight: 800;
+}
+
+.pwa-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lang-btn {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.role-toggle {
+  display: inline-flex;
+  background: rgba(0, 0, 0, 0.22);
+  padding: 3px;
+  border-radius: 10px;
+}
+
+.role-pill {
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.85);
+  padding: 7px 14px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.role-pill.active {
+  background: #fff;
+  color: var(--indigo);
+}
+
+.pwa-main {
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 18px 16px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.offline-banner {
+  background: #fef3c7;
+  border: 2px solid #d97706;
+  color: #78350f;
+  padding: 12px 16px;
+  border-radius: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 15px;
+}
+
+.companion-strip {
+  padding: 14px 18px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.search-input,
+.district-select,
+.text-input {
+  min-height: 48px;
+  padding: 10px 14px;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 12px;
+  background: #fff;
+  color: var(--ink);
+}
+
+.search-input {
+  flex: 1;
+  min-width: 220px;
+}
+
+.summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.stat-pill {
+  background: #fff;
+  border: 1.5px solid var(--border);
+  border-radius: 12px;
+  padding: 8px 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stat-label {
+  font-size: 13px;
+  color: var(--ink-muted);
+  font-weight: 700;
+}
+
+.stat-num {
+  font-size: 19px;
+  color: var(--indigo);
+}
+
+.records-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 14px;
+}
+
+.record-card {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.record-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.record-name {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--indigo);
+}
+
+.record-district {
+  font-size: 14px;
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.field-list {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.field-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 15px;
+}
+
+.field-row dt {
+  color: var(--ink-muted);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.field-row dd {
+  margin: 0;
+  text-align: right;
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.pii-mini {
+  font-size: 11px;
+  background: #f1ece2;
+  color: #6b5e4e;
+  padding: 1px 6px;
+  border-radius: 6px;
+  margin-left: 4px;
+}
+
+.masked-text {
+  color: #8b7e6d;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+}
+
+.inline-select {
+  padding: 4px 8px;
+  border: 1.5px solid var(--indigo);
+  border-radius: 8px;
+  background: #f8fafc;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.status-actions {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.status-tap-btn {
+  min-height: 40px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-strong);
+  background: #fff;
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.status-tap-btn.active {
+  background: var(--app-accent, var(--indigo));
+  border-color: var(--app-accent, var(--indigo));
+  color: #fff;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 50;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 460px;
+  max-height: 90vh;
+  overflow-y: auto;
+}
+
+.modal-card h2 {
+  margin: 0 0 8px;
+  font-size: 20px;
+}
+
+.modal-sub {
+  margin: 0 0 14px;
+  font-size: 15px;
+  color: var(--ink-muted);
+}
+
+.pin-input {
+  width: 100%;
+  min-height: 54px;
+  font-size: 26px;
+  letter-spacing: 8px;
+  text-align: center;
+  border: 2px solid var(--indigo);
+  border-radius: 12px;
+  margin-bottom: 10px;
+}
+
+.form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.err-msg {
+  color: var(--shuniku);
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 12px;
+}
+</style>

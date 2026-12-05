@@ -1,0 +1,192 @@
+:root {
+  /* Calm 50+-friendly Japanese Municipal Design Tokens (Washi & Aizome) */
+  --bg-washi: #faf7f2;
+  --bg-subtle: #f1ece2;
+  --surface: #ffffff;
+  --ink: #1b2434;
+  --ink-muted: #526074;
+  --indigo: #1b2a4a;
+  --indigo-hover: #273c68;
+  --shuniku: #c83e2b; /* Official Japanese Hanko vermilion red */
+  --shuniku-soft: #fdf0ee;
+  --matcha: #1d6f42; /* Calm verification pass green */
+  --matcha-soft: #ebf7f0;
+  --amber: #b45309;
+  --amber-soft: #fef6e7;
+  --border: #dfd8cb;
+  --border-strong: #c5bba9;
+  --radius: 16px;
+  --radius-sm: 10px;
+  --shadow-sm: 0 2px 6px rgba(27, 42, 74, 0.06);
+  --shadow-md: 0 10px 28px -12px rgba(27, 42, 74, 0.16);
+  --font-sans: "Hiragino Kaku Gothic ProN", "Yu Gothic", "Noto Sans JP", system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg-washi);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 17px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+textarea,
+select {
+  font-family: inherit;
+  font-size: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+/* Accessible 50+ buttons with >= 48px touch targets */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 10px 20px;
+  border-radius: 12px;
+  border: 2px solid transparent;
+  font-weight: 700;
+  font-size: 16px;
+  transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: var(--indigo);
+  color: #fff;
+  box-shadow: var(--shadow-sm);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--indigo-hover);
+}
+
+.btn-shuniku {
+  background: var(--shuniku);
+  color: #fff;
+  box-shadow: 0 6px 16px -6px rgba(200, 62, 43, 0.5);
+}
+
+.btn-shuniku:hover:not(:disabled) {
+  background: #ad3120;
+}
+
+.btn-matcha {
+  background: var(--matcha);
+  color: #fff;
+}
+
+.btn-matcha:hover:not(:disabled) {
+  background: #165934;
+}
+
+.btn-outline {
+  background: var(--surface);
+  color: var(--indigo);
+  border-color: var(--border-strong);
+}
+
+.btn-outline:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  border-color: var(--indigo);
+}
+
+.btn-sm {
+  min-height: 38px;
+  padding: 6px 14px;
+  font-size: 14px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  padding: 22px;
+  box-shadow: var(--shadow-sm);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.badge-green {
+  background: var(--matcha-soft);
+  color: var(--matcha);
+  border: 1px solid #b5dfc6;
+}
+
+.badge-red {
+  background: var(--shuniku-soft);
+  color: var(--shuniku);
+  border: 1px solid #f0b8b0;
+}
+
+.badge-amber {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border: 1px solid #f5d393;
+}
+
+.badge-indigo {
+  background: #e9eef7;
+  color: var(--indigo);
+  border: 1px solid #c6d4ea;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+}
+
+/* Theme variants for generated municipal PWAs */
+.theme-civic-paper {
+  --app-bg: #faf7f2;
+  --app-header: #1b2a4a;
+  --app-accent: #1b2a4a;
+  --app-card: #ffffff;
+}
+
+.theme-field-contrast {
+  --app-bg: #eef2f6;
+  --app-header: #0f172a;
+  --app-accent: #c2410c;
+  --app-card: #ffffff;
+}
+
+.theme-warm-town {
+  --app-bg: #fdf8f1;
+  --app-header: #1d5b4c;
+  --app-accent: #1d5b4c;
+  --app-card: #ffffff;
+}
