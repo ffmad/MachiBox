@@ -175,8 +175,8 @@ function getRateLimitKey(req, bucket = 'clerk') {
   }
   const remote = req.socket?.remoteAddress || 'unknown';
   const identity =
-    isLoopbackAddress(remote) && req.headers['tailscale-user-login']
-      ? req.headers['tailscale-user-login']
+    isLoopbackAddress(remote)
+      ? req.headers['tailscale-user-login'] || req.headers['x-real-ip'] || remote
       : remote;
   return `${bucket}:${String(identity)}`;
 }

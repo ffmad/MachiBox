@@ -12,3 +12,12 @@ runtime/
 gbrain-data/
 
 brain/apps/
+**/__pycache__/
+demo-video/qa/
+demo-video/lookdev/
+demo-video/keyframes/
+demo-video/keyframes_v2/
+demo-video/keyframes_final/
+demo-video/clips/
+demo-video/audio/
+demo-video/*.mp4

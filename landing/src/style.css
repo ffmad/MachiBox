@@ -1,0 +1,254 @@
+/* machibox.jp — Warm Washi Stationery + Cedar Green + Digital Agency Clarity */
+:root {
+  /* Washi paper & civic stationery surfaces */
+  --page: #f7f6f2;
+  --canvas: #f7f6f2;
+  --surface: #ffffff;
+  --surface-muted: #f0eee7;
+  --surface-tint: #eef5f0;
+
+  /* Civic ink */
+  --ink-strong: #13221b;
+  --text: #1c2822;
+  --text-2: #4b5a52;
+  --text-muted: #617068;
+
+  /* Borders */
+  --border: #e3dfd4;
+  --border-strong: #cdc7b6;
+
+  /* Cedar Green (Primary Municipal Trust) */
+  --brand: #1f6448;
+  --brand-pressed: #174f38;
+  --brand-tint: #eaf4ee;
+  --brand-border: #bfdccb;
+  --on-brand: #ffffff;
+
+  /* Hanko Vermilion (Reserved for Ringi approval stamps & genuine safety alerts) */
+  --hanko: #b83227;
+  --hanko-pressed: #96261d;
+  --hanko-tint: #fdf2f0;
+  --hanko-border: #ecc7c2;
+
+  /* Japanese stationery accents for Essentials cards */
+  --hinoki: #b46914;
+  --hinoki-tint: #fcf6e8;
+  --hinoki-border: #ebd7ae;
+  --aizome: #2b4578;
+  --aizome-tint: #eef2f9;
+  --aizome-border: #c5d1e8;
+
+  /* Quiet shadows */
+  --shadow-ink: #162920;
+  --card-shadow:
+    0 1px 2px color-mix(in srgb, var(--shadow-ink) 5%, transparent),
+    0 18px 40px -28px color-mix(in srgb, var(--shadow-ink) 22%, transparent);
+  --float-shadow:
+    0 2px 6px color-mix(in srgb, var(--shadow-ink) 7%, transparent),
+    0 28px 56px -26px color-mix(in srgb, var(--shadow-ink) 28%, transparent);
+
+  /* Layout & geometry rhythm */
+  --wrap: 1180px;
+  --gutter: 24px;
+  --section-space: clamp(68px, 7.5vw, 108px);
+  --r-control: 14px;
+  --r-card: 22px;
+  --r-sheet: 30px;
+  --r-pill: 999px;
+  --touch: 44px;
+
+  --font:
+    'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Noto Sans JP', 'Yu Gothic', -apple-system, BlinkMacSystemFont,
+    sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
+
+  color-scheme: light;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  overflow-x: clip;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 16px;
+  line-height: 1.7;
+  -webkit-font-smoothing: antialiased;
+  line-break: strict;
+}
+
+@supports (word-break: auto-phrase) {
+  :where(h1, h2, h3, h4, p, li, summary, small, b, label):lang(ja) {
+    word-break: auto-phrase;
+  }
+}
+
+h1,
+h2,
+h3,
+h4,
+p,
+ul,
+ol,
+dl,
+dd {
+  margin: 0;
+}
+
+img {
+  display: block;
+  max-width: 100%;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 3px solid var(--brand);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+.wrap {
+  width: min(var(--wrap), calc(100% - 2 * var(--gutter)));
+  margin-inline: auto;
+}
+
+/* Shared editorial headings & eyebrow (Ikitai rhythm + civic clarity) */
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  color: var(--brand);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.eyebrow::before {
+  content: '';
+  flex: none;
+  width: 20px;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.section-intro {
+  max-width: 740px;
+}
+
+.section-intro h2 {
+  font-size: clamp(30px, 4.1vw, 48px);
+  line-height: 1.24;
+  font-weight: 800;
+  color: var(--ink-strong);
+  text-wrap: balance;
+}
+
+[data-lang='en'] .section-intro h2 {
+  line-height: 1.1;
+  letter-spacing: -0.025em;
+}
+
+.section-lead {
+  margin-top: 18px;
+  max-width: 620px;
+  font-size: 17.5px;
+  line-height: 1.75;
+  color: var(--text-2);
+  text-wrap: pretty;
+}
+
+[data-lang='en'] .section-lead {
+  line-height: 1.62;
+}
+
+.phrase-cjk {
+  display: inline-block;
+  max-width: 100%;
+}
+
+.phrase-accent {
+  color: var(--brand);
+}
+
+[data-lang='en'] :is(h1, h2) .phrase:not(.phrase-cjk) {
+  display: block;
+}
+
+/* Scroll reveal (opt-in after mount so no-JS / reduced-motion stays visible) */
+@media (prefers-reduced-motion: no-preference) {
+  .motion-ready .reveal:not(.is-revealed) {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  .motion-ready .reveal {
+    transition:
+      opacity 640ms cubic-bezier(0.2, 0.8, 0.2, 1) calc(var(--d, 0) * 90ms),
+      transform 640ms cubic-bezier(0.2, 0.8, 0.2, 1) calc(var(--d, 0) * 90ms);
+  }
+  .motion-ready .reveal.is-revealed {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (max-width: 640px) {
+  :root {
+    --gutter: 16px;
+    --section-space: 54px;
+  }
+}
