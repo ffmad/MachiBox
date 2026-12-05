@@ -1,0 +1,631 @@
+import 'dotenv/config';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import QRCode from 'qrcode';
+
+import { parseKamiExcel } from './kami-excel.mjs';
+import { listBrainDocs, getGbrainStatus, queryBrain } from './gbrain-bridge.mjs';
+import {
+  setRuntimeKeys,
+  getActiveProviders,
+  generateGuidedQuestions,
+  compileCivicSpec,
+  autoHardenSpec,
+  planDay2Migration,
+} from './llm.mjs';
+import {
+  listApps,
+  getAppSpec,
+  getAppSummary,
+  provisionApp,
+  updateAppSpec,
+  approveAndPublishApp,
+  queryRecords,
+  createRecord,
+  updateRecord,
+  getAuditLog,
+  testShadowMigration,
+  applyShadowMigration,
+  rollbackApp,
+} from './app-runtime.mjs';
+import { runRedTeamProbes } from './redteam.mjs';
+
+const PORT = Number(process.env.PORT || 3000);
+let runtimePublicUrl = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
+let forceReplayMode = false;
+
+// Ephemeral in-memory staging sessions for uploaded/parsed spreadsheets (local only, never sent to cloud)
+const importSessions = new Map();
+
+function detectLanIp() {
+  const nets = os.networkInterfaces();
+  for (const name of Object.keys(nets)) {
+    for (const net of nets[name] || []) {
+      if (net.family === 'IPv4' && !net.internal) return net.address;
+    }
+  }
+  return '127.0.0.1';
+}
+
+function detectTailscaleHttpsUrl() {
+  try {
+    const out = execFileSync('tailscale', ['status', '--json'], { timeout: 1500, encoding: 'utf8' });
+    const status = JSON.parse(out);
+    const dnsName = status?.Self?.DNSName?.replace(/\.$/, '');
+    if (!dnsName) return null;
+    // Check if tailscale serve is active
+    try {
+      const serveOut = execFileSync('tailscale', ['serve', 'status'], { timeout: 1500, encoding: 'utf8' });
+      if (serveOut.includes('https://') || serveOut.includes(`:${PORT}`)) {
+        return `https://${dnsName}`;
+      }
+    } catch {
+      // serve not active yet
+    }
+    return { dnsName, serveActive: false };
+  } catch {
+    return null;
+  }
+}
+
+function getEffectiveAppBaseUrl(req) {
+  if (runtimePublicUrl) return runtimePublicUrl;
+  const ts = detectTailscaleHttpsUrl();
+  if (typeof ts === 'string') return ts;
+  const host = req?.headers?.host;
+  if (host && !host.startsWith('localhost') && !host.startsWith('127.0.0.1')) {
+    const proto = req.headers['x-forwarded-proto'] || 'http';
+    return `${proto}://${host}`;
+  }
+  return `http://${detectLanIp()}:${PORT}`;
+}
+
+function setSecurityHeaders(res, isStatic = false) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  // Zero-egress CSP: only talks to itself (Mac Mini box), no third-party scripts or trackers!
+  const csp = isStatic
+    ? "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:"
+    : "default-src 'self'; connect-src 'self'";
+  res.setHeader('Content-Security-Policy', csp);
+}
+
+function sendJson(res, status, data) {
+  setSecurityHeaders(res, false);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(data));
+}
+
+function readBodyBuffer(req, maxBytes = 15 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error('Payload too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function readJsonBody(req) {
+  const buf = await readBodyBuffer(req);
+  if (!buf.length) return {};
+  return JSON.parse(buf.toString('utf8'));
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+};
+
+function serveFile(res, filePath) {
+  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) return false;
+  const ext = path.extname(filePath).toLowerCase();
+  setSecurityHeaders(res, true);
+  res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+  fs.createReadStream(filePath).pipe(res);
+  return true;
+}
+
+const SAMPLES = {
+  evacuation: {
+    id: 'evacuation',
+    file: path.resolve(process.cwd(), 'sample-data/hinan-yoshien-meibo-kami-excel.xlsx'),
+    filename: 'hinan-yoshien-meibo-kami-excel.xlsx',
+    titleJa: '避難行動要支援者名簿（令和8年度・神Excel）',
+    titleEn: 'Evacuation-Assistance Roster (Synthetic Kami-Excel)',
+    defaultProblemJa:
+      '災害時に高齢・要介護住民を現場で支援するための名簿が神Excelのままです。停電や通信断でも役場のMac Miniと現場のスマホで安全に確認・更新でき、個人情報やマイナンバー事故を防げるアプリにしたいです。',
+    defaultProblemEn:
+      'Our municipal evacuation-assistance roster lives in a messy Kami-Excel spreadsheet. Field responders need offline-capable phone access during earthquakes, strict PII protection, and zero resident data leaving City Hall.',
+  },
+  roads: {
+    id: 'roads',
+    file: path.resolve(process.cwd(), 'sample-data/road-repair-kami-excel.xlsx'),
+    filename: 'road-repair-kami-excel.xlsx',
+    titleJa: '道路・街灯修繕管理台帳（神Excel）',
+    titleEn: 'Road & Streetlight Repair Ledger (Synthetic Kami-Excel)',
+    defaultProblemJa:
+      '住民からの街灯・道路の修繕依頼をExcelで管理しており、現場職員が役場に戻らないと更新できません。スマホから現場更新できる台帳アプリを作りたいです。',
+    defaultProblemEn:
+      'Citizen road and streetlight repair calls are tracked in Excel. Field crews need a mobile PWA to update repair status on site without leaking reporter phone numbers.',
+  },
+};
+
+export function createServer(options = {}) {
+  const distDir = path.resolve(process.cwd(), 'dist');
+  const publicDir = path.resolve(process.cwd(), 'public');
+  let activePort = Number(options.port || process.env.PORT || PORT);
+
+  const server = http.createServer(async (req, res) => {
+    const boundPort = server.address()?.port || activePort;
+    const internalBase = `http://127.0.0.1:${boundPort}`;
+    try {
+      const url = new URL(req.url, `http://${req.headers.host || `127.0.0.1:${PORT}`}`);
+      const pathname = url.pathname;
+      const method = req.method || 'GET';
+
+      // CORS for local Vite dev server
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Clerk-Pin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
+      if (method === 'OPTIONS') {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+
+      // === System Status ===
+      if (method === 'GET' && pathname === '/api/status') {
+        const providers = getActiveProviders();
+        const brainStatus = await getGbrainStatus();
+        const tsInfo = detectTailscaleHttpsUrl();
+        return sendJson(res, 200, {
+          name: 'MachiBox',
+          nodeVersion: process.versions.node,
+          port: PORT,
+          lanIp: detectLanIp(),
+          publicUrl: runtimePublicUrl || (typeof tsInfo === 'string' ? tsInfo : ''),
+          tailscale:
+            typeof tsInfo === 'string'
+              ? { installed: true, serveActive: true, url: tsInfo }
+              : tsInfo
+              ? { installed: true, serveActive: false, dnsName: tsInfo.dnsName }
+              : { installed: false, serveActive: false },
+          llm: {
+            activeProviders: providers,
+            mode: forceReplayMode || providers.length === 0 ? 'replay' : 'live',
+            forceReplay: forceReplayMode,
+          },
+          gbrain: brainStatus,
+          samples: Object.values(SAMPLES).map(({ file, ...s }) => ({ ...s, exists: fs.existsSync(file) })),
+          apps: listApps(),
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/settings') {
+        const body = await readJsonBody(req);
+        if (typeof body.publicUrl === 'string') runtimePublicUrl = body.publicUrl.trim().replace(/\/$/, '');
+        if (typeof body.forceReplay === 'boolean') forceReplayMode = body.forceReplay;
+        if (body.keys && typeof body.keys === 'object') setRuntimeKeys(body.keys);
+        const providers = getActiveProviders();
+        return sendJson(res, 200, {
+          ok: true,
+          publicUrl: runtimePublicUrl,
+          activeProviders: providers,
+          mode: forceReplayMode || providers.length === 0 ? 'replay' : 'live',
+        });
+      }
+
+      // === GBrain Endpoints ===
+      if (method === 'GET' && pathname === '/api/brain/list') {
+        const data = listBrainDocs();
+        const status = await getGbrainStatus();
+        return sendJson(res, 200, {
+          status,
+          useCases: data.useCases.map(({ body, ...rest }) => rest),
+          regulations: data.regulations.map(({ body, ...rest }) => rest),
+          appLogs: data.appLogs.map(({ body, ...rest }) => rest),
+        });
+      }
+
+      if (method === 'GET' && pathname === '/api/brain/doc') {
+        const slug = url.searchParams.get('slug') || '';
+        const { docs } = listBrainDocs();
+        const doc = docs.find((d) => d.slug === slug);
+        if (!doc) return sendJson(res, 404, { error: 'Document not found' });
+        return sendJson(res, 200, doc);
+      }
+
+      if (method === 'GET' && pathname === '/api/brain/query') {
+        const q = url.searchParams.get('q') || '';
+        const limit = Number(url.searchParams.get('limit') || 6);
+        const result = await queryBrain(q, limit);
+        return sendJson(res, 200, result);
+      }
+
+      // === Step 1: Local Kami-Excel Import (Sample or Uploaded .xlsx/.csv) ===
+      const sampleMatch = pathname.match(/^\/api\/import\/sample\/([a-z0-9-]+)$/);
+      if (method === 'POST' && sampleMatch) {
+        const sample = SAMPLES[sampleMatch[1]];
+        if (!sample || !fs.existsSync(sample.file)) {
+          return sendJson(res, 404, { error: 'Sample file not found' });
+        }
+        const buf = fs.readFileSync(sample.file);
+        const parsed = parseKamiExcel(buf, sample.filename);
+        const sessionId = `imp_${Date.now().toString(36)}`;
+        importSessions.set(sessionId, parsed);
+        return sendJson(res, 200, {
+          sessionId,
+          sampleMeta: {
+            id: sample.id,
+            titleJa: sample.titleJa,
+            titleEn: sample.titleEn,
+            defaultProblemJa: sample.defaultProblemJa,
+            defaultProblemEn: sample.defaultProblemEn,
+          },
+          stats: parsed.stats,
+          columns: parsed.columns,
+          blockedColumns: parsed.blockedColumns,
+          previewRows: parsed.rows.slice(0, 8),
+          schemaSummaryForLLM: parsed.schemaSummaryForLLM,
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/import/upload') {
+        const body = await readJsonBody(req);
+        if (!body.base64) return sendJson(res, 400, { error: 'base64 file data required' });
+        const buf = Buffer.from(body.base64, 'base64');
+        const parsed = parseKamiExcel(buf, body.filename || 'uploaded.xlsx');
+        const sessionId = `imp_${Date.now().toString(36)}`;
+        importSessions.set(sessionId, parsed);
+        return sendJson(res, 200, {
+          sessionId,
+          stats: parsed.stats,
+          columns: parsed.columns,
+          blockedColumns: parsed.blockedColumns,
+          previewRows: parsed.rows.slice(0, 8),
+          schemaSummaryForLLM: parsed.schemaSummaryForLLM,
+        });
+      }
+
+      // === Step 2: Guided 3 Questions (GBrain + Masked Schema ONLY) ===
+      if (method === 'POST' && pathname === '/api/factory/questions') {
+        const body = await readJsonBody(req);
+        const session = importSessions.get(body.sessionId);
+        if (!session) return sendJson(res, 404, { error: 'Import session expired; please re-load Excel' });
+        const brainRes = await queryBrain(`${session.stats.filename} ${body.problemText || ''} 避難 個人情報 マイナンバー`, 5);
+        const qRes = await generateGuidedQuestions({
+          schemaSummary: session.schemaSummaryForLLM,
+          problemText: body.problemText || '',
+          brainHits: brainRes.results,
+          forceReplay: forceReplayMode,
+        });
+        return sendJson(res, 200, { ...qRes, brainContext: brainRes });
+      }
+
+      // === Step 3 & 4: Compile Spec & Provision Local SQLite App ===
+      if (method === 'POST' && pathname === '/api/factory/provision') {
+        const body = await readJsonBody(req);
+        const session = importSessions.get(body.sessionId);
+        if (!session) return sendJson(res, 404, { error: 'Import session expired; please re-load Excel' });
+        const brainRes = await queryBrain(`${session.stats.filename} ${body.problemText || ''}`, 5);
+        const compiled = await compileCivicSpec({
+          schemaSummary: session.schemaSummaryForLLM,
+          problemText: body.problemText || '',
+          answers: body.answers || {},
+          theme: body.theme || 'civic-paper',
+          brainHits: brainRes.results,
+          unhardenedDraft: body.unhardenedDraft !== false,
+          forceReplay: forceReplayMode,
+        });
+
+        const summary = provisionApp({
+          spec: compiled.spec,
+          rows: session.rows,
+          blockedColumns: session.blockedColumns,
+          importStats: session.stats,
+        });
+
+        return sendJson(res, 200, {
+          mode: compiled.mode,
+          provider: compiled.provider,
+          spec: compiled.spec,
+          summary,
+          brainContext: brainRes,
+        });
+      }
+
+      // === Step 4B: Run REAL Live HTTP Red-Team Probes ===
+      const redteamMatch = pathname.match(/^\/api\/factory\/redteam\/([a-z0-9-]+)$/);
+      if (method === 'POST' && redteamMatch) {
+        const slug = redteamMatch[1];
+        const report = await runRedTeamProbes(slug, internalBase);
+        return sendJson(res, 200, report);
+      }
+
+      // === Step 4C: Auto-Harden Loop (Patch Spec -> Re-Run Real Probes!) ===
+      const hardenMatch = pathname.match(/^\/api\/factory\/harden\/([a-z0-9-]+)$/);
+      if (method === 'POST' && hardenMatch) {
+        const slug = hardenMatch[1];
+        const beforeReport = await runRedTeamProbes(slug, internalBase);
+        const failed = beforeReport.probes.filter((p) => !p.pass);
+        const spec = getAppSpec(slug);
+        const brainRegs = listBrainDocs().regulations;
+
+        const fix = await autoHardenSpec({
+          spec,
+          failedProbes: failed,
+          brainRegulations: brainRegs,
+          forceReplay: forceReplayMode,
+        });
+
+        updateAppSpec(
+          slug,
+          fix.patchedSpec,
+          `Auto-hardened ${failed.length} failed security probe(s): ${failed.map((f) => f.id).join(', ')}`
+        );
+
+        const afterReport = await runRedTeamProbes(slug, internalBase);
+        return sendJson(res, 200, {
+          mode: fix.mode,
+          provider: fix.provider,
+          beforeReport,
+          afterReport,
+          changes: fix.changes,
+          summaryJa: fix.summaryJa,
+          summaryEn: fix.summaryEn,
+          spec: fix.patchedSpec,
+        });
+      }
+
+      // === Step 5: Ringi / Kairan Approval Gate (Hanko 承認 Stamp -> Publish Live + QR) ===
+      const approveMatch = pathname.match(/^\/api\/factory\/approve\/([a-z0-9-]+)$/);
+      if (method === 'POST' && approveMatch) {
+        const slug = approveMatch[1];
+        const body = await readJsonBody(req);
+        const probeReport = await runRedTeamProbes(slug, internalBase);
+        if (!probeReport.allPassed) {
+          return sendJson(res, 400, {
+            error: 'Cannot stamp 承認 while security probes are failing! Run Auto-Harden first.',
+            probeReport,
+          });
+        }
+        const summary = approveAndPublishApp(slug, {
+          approverName: body.approverName || '佐藤 課長（防災福祉課）',
+          ringiSummary: body.ringiSummary || '全4項目のセキュリティ検証合格を確認し、役場Mac Miniへの公開を承認',
+          probeReport,
+        });
+
+        const baseUrl = getEffectiveAppBaseUrl(req);
+        const appUrl = `${baseUrl}/a/${slug}`;
+        const qrDataUrl = await QRCode.toDataURL(appUrl, { width: 280, margin: 2, color: { dark: '#1B2A4A', light: '#FFFFFF' } });
+        return sendJson(res, 200, {
+          summary,
+          appUrl,
+          localUrl: `http://localhost:${PORT}/a/${slug}`,
+          qrDataUrl,
+          probeReport,
+        });
+      }
+
+      // === App Management, QR, Audit Log, Export ===
+      if (method === 'GET' && pathname === '/api/apps') {
+        return sendJson(res, 200, { apps: listApps() });
+      }
+
+      const appSummaryMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/summary$/);
+      if (method === 'GET' && appSummaryMatch) {
+        const slug = appSummaryMatch[1];
+        const summary = getAppSummary(slug);
+        if (!summary) return sendJson(res, 404, { error: 'App not found' });
+        const spec = getAppSpec(slug);
+        const baseUrl = getEffectiveAppBaseUrl(req);
+        const appUrl = `${baseUrl}/a/${slug}`;
+        const qrDataUrl = await QRCode.toDataURL(appUrl, { width: 280, margin: 2, color: { dark: '#1B2A4A', light: '#FFFFFF' } });
+        return sendJson(res, 200, {
+          summary,
+          spec,
+          appUrl,
+          localUrl: `http://localhost:${PORT}/a/${slug}`,
+          qrDataUrl,
+          auditLog: getAuditLog(slug, 30),
+        });
+      }
+
+      const manifestMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/manifest\.webmanifest$/);
+      if (method === 'GET' && manifestMatch) {
+        const spec = getAppSpec(manifestMatch[1]);
+        if (!spec) return sendJson(res, 404, { error: 'App not found' });
+        setSecurityHeaders(res, false);
+        res.writeHead(200, { 'Content-Type': 'application/manifest+json; charset=utf-8' });
+        res.end(
+          JSON.stringify({
+            name: spec.titleJa,
+            short_name: spec.titleJa.slice(0, 12),
+            description: spec.titleEn,
+            start_url: `/a/${spec.slug}`,
+            scope: `/a/${spec.slug}`,
+            display: 'standalone',
+            background_color: '#FAF7F2',
+            theme_color: '#1B2A4A',
+            icons: [
+              { src: '/mascots/machibako-happy.png', sizes: '512x512', type: 'image/png' },
+            ],
+          })
+        );
+        return;
+      }
+
+      const healthMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/health$/);
+      if (method === 'GET' && healthMatch) {
+        const summary = getAppSummary(healthMatch[1]);
+        if (!summary) return sendJson(res, 404, { error: 'App not found' });
+        return sendJson(res, 200, { ok: true, ...summary });
+      }
+
+      const exportMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/export$/);
+      if (method === 'GET' && exportMatch) {
+        const slug = exportMatch[1];
+        const summary = getAppSummary(slug);
+        const spec = getAppSpec(slug);
+        if (!summary || !spec) return sendJson(res, 404, { error: 'App not found' });
+        const auditLog = getAuditLog(slug, 100);
+        res.setHeader('Content-Disposition', `attachment; filename="${slug}-sovereign-pack.json"`);
+        return sendJson(res, 200, {
+          exportedAt: new Date().toISOString(),
+          sovereigntyNote: '100% local SQLite + civic-spec.json — zero vendor lock-in. Copy data/apps/' + slug + '/ to any Mac Mini or USB backup.',
+          summary,
+          spec,
+          auditLog,
+        });
+      }
+
+      // === Generated App Runtime Data Endpoints (Public Masked vs Clerk PIN!) ===
+      const publicRecordsMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/public\/records$/);
+      if (method === 'GET' && publicRecordsMatch) {
+        const slug = publicRecordsMatch[1];
+        const result = queryRecords(slug, {
+          role: 'public',
+          search: url.searchParams.get('search') || '',
+          district: url.searchParams.get('district') || '',
+        });
+        return sendJson(res, result.status, result);
+      }
+
+      const clerkRecordsMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/clerk\/records$/);
+      if (method === 'GET' && clerkRecordsMatch) {
+        const slug = clerkRecordsMatch[1];
+        const pin = req.headers['x-clerk-pin'] || url.searchParams.get('pin') || '';
+        const result = queryRecords(slug, {
+          role: 'clerk',
+          pin,
+          search: url.searchParams.get('search') || '',
+          district: url.searchParams.get('district') || '',
+        });
+        return sendJson(res, result.status, result);
+      }
+
+      const createRecMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/records$/);
+      if (method === 'POST' && createRecMatch) {
+        const slug = createRecMatch[1];
+        const body = await readJsonBody(req);
+        const pin = req.headers['x-clerk-pin'] || '';
+        const result = createRecord(slug, body, { pin });
+        return sendJson(res, result.status, result);
+      }
+
+      const updateRecMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/records\/(\d+)$/);
+      if (method === 'PATCH' && updateRecMatch) {
+        const slug = updateRecMatch[1];
+        const id = updateRecMatch[2];
+        const body = await readJsonBody(req);
+        const pin = req.headers['x-clerk-pin'] || '';
+        const result = updateRecord(slug, id, body, { pin });
+        return sendJson(res, result.status, result);
+      }
+
+      // === Day-2 Migration (Shadow DB Test -> Ringi Stamp Apply -> 1-Click Rollback) ===
+      const day2PlanMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/day2\/plan$/);
+      if (method === 'POST' && day2PlanMatch) {
+        const slug = day2PlanMatch[1];
+        const body = await readJsonBody(req);
+        const spec = getAppSpec(slug);
+        if (!spec) return sendJson(res, 404, { error: 'App not found' });
+        const planned = await planDay2Migration({
+          spec,
+          requestText: body.requestText || '車椅子介助（needs wheelchair）列を追加',
+          forceReplay: forceReplayMode,
+        });
+        const shadowResult = testShadowMigration(slug, planned.plan);
+        return sendJson(res, 200, {
+          mode: planned.mode,
+          provider: planned.provider,
+          plan: planned.plan,
+          shadowResult: {
+            passed: shadowResult.passed,
+            rowsBefore: shadowResult.rowsBefore,
+            rowsAfter: shadowResult.rowsAfter,
+            rowsLost: shadowResult.rowsLost,
+            sampleMigratedValue: shadowResult.sampleMigratedValue,
+            specDiff: shadowResult.specDiff,
+          },
+        });
+      }
+
+      const day2ApplyMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/day2\/apply$/);
+      if (method === 'POST' && day2ApplyMatch) {
+        const slug = day2ApplyMatch[1];
+        const body = await readJsonBody(req);
+        if (!body.plan) return sendJson(res, 400, { error: 'Migration plan is required' });
+        const applied = applyShadowMigration(slug, {
+          plan: body.plan,
+          approverName: body.approverName || '佐藤 課長（防災福祉課）',
+        });
+        const probeReport = await runRedTeamProbes(slug, internalBase);
+        return sendJson(res, 200, {
+          summary: applied.summary,
+          spec: getAppSpec(slug),
+          probeReport,
+          auditLog: getAuditLog(slug, 20),
+        });
+      }
+
+      const rollbackMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/rollback$/);
+      if (method === 'POST' && rollbackMatch) {
+        const slug = rollbackMatch[1];
+        const body = await readJsonBody(req);
+        const summary = rollbackApp(slug, body.targetVersion, body.approverName || '佐藤 課長（防災福祉課）');
+        return sendJson(res, 200, {
+          summary,
+          spec: getAppSpec(slug),
+          auditLog: getAuditLog(slug, 20),
+        });
+      }
+
+      // === Static Assets (public/ and dist/ SPA fallback) ===
+      const rel = pathname.replace(/^\/+/, '');
+      if (rel && !rel.includes('..')) {
+        if (serveFile(res, path.join(distDir, rel))) return;
+        if (serveFile(res, path.join(publicDir, rel))) return;
+      }
+      if (fs.existsSync(path.join(distDir, 'index.html'))) {
+        if (serveFile(res, path.join(distDir, 'index.html'))) return;
+      }
+
+      return sendJson(res, 404, { error: `Route not found: ${method} ${pathname}` });
+    } catch (err) {
+      console.error('[MachiBox Server Error]', err);
+      return sendJson(res, 500, { error: err.message || 'Internal server error' });
+    }
+  });
+  return server;
+}
+
+// Start directly when executed as main entry point
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const server = createServer();
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`[MachiBox] Running on http://localhost:${PORT} (LAN: http://${detectLanIp()}:${PORT})`);
+    console.log(`[MachiBox] Active LLM providers: ${getActiveProviders().join(', ') || 'none (Replay Mode)'}`);
+  });
+}

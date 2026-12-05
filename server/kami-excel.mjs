@@ -1,0 +1,313 @@
+import XLSX from 'xlsx';
+
+/**
+ * 100% LOCAL Kami-Excel (神Excel) parser, normalizer, and PII / My Number detector.
+ * Sovereignty guarantee: Raw resident rows NEVER leave the Mac Mini or touch any cloud LLM.
+ */
+
+// Official Japanese Individual Number (マイナンバー) check-digit verification
+export function isValidMyNumber(raw) {
+  const digits = normalizeFullWidth(String(raw ?? '')).replace(/[\s\-]/g, '');
+  if (!/^\d{12}$/.test(digits)) return false;
+  const nums = digits.split('').map(Number);
+  let sum = 0;
+  for (let n = 1; n <= 11; n++) {
+    const p = nums[11 - n];
+    const q = n <= 6 ? n + 1 : n - 5;
+    sum += p * q;
+  }
+  const rem = sum % 11;
+  const expected = rem <= 1 ? 0 : 11 - rem;
+  return nums[11] === expected;
+}
+
+export function normalizeFullWidth(str) {
+  if (str == null) return '';
+  return String(str)
+    .replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/\u3000/g, ' ')
+    .replace(/[－ー―‐]/g, '-')
+    .trim();
+}
+
+const ERA_OFFSETS = {
+  明治: 1867, M: 1867,
+  大正: 1911, T: 1911,
+  昭和: 1925, S: 1925,
+  平成: 1988, H: 1988,
+  令和: 2018, R: 2018,
+};
+
+export function parseJapaneseEraDate(raw) {
+  const s = normalizeFullWidth(String(raw ?? ''));
+  // Matches: 昭和14年3月12日, 令和元年5月1日, S18.08.24, R8/12/5
+  let m = s.match(/^(明治|大正|昭和|平成|令和)\s*(元|\d{1,2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日?$/);
+  if (!m) {
+    m = s.match(/^([MTSHR])\s*(\d{1,2})[.\-\/](\d{1,2})[.\-\/](\d{1,2})$/i);
+  }
+  if (!m) return null;
+  const eraKey = m[1].length === 1 ? m[1].toUpperCase() : m[1];
+  const offset = ERA_OFFSETS[eraKey];
+  if (!offset) return null;
+  const eraYear = m[2] === '元' ? 1 : Number(m[2]);
+  const year = offset + eraYear;
+  const month = String(Number(m[3])).padStart(2, '0');
+  const day = String(Number(m[4])).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+const DITTO_MARKS = new Set(['〃', '″', '＂', '"', '同上', '同左', '々']);
+
+function slugifyColumn(header, idx) {
+  const map = [
+    [/氏名|お名前|名前|通報者|name/i, 'full_name'],
+    [/フリガナ|ふりがな|カナ|kana/i, 'name_kana'],
+    [/生年月日|誕生日|birth/i, 'birth_date'],
+    [/郵便番号|postal|zip/i, 'postal_code'],
+    [/住所|場所|所在地|address/i, 'address'],
+    [/電話|連絡先|携帯|tel|phone/i, 'phone_number'],
+    [/メール|email|mail/i, 'email'],
+    [/支援区分|要介護|配慮|支援|support|care/i, 'support_category'],
+    [/担当地区|地区|地域|区域|district|ward/i, 'district'],
+    [/マイナンバー|個人番号|my_?number/i, 'my_number'],
+    [/受付番号|番号|id/i, 'case_number'],
+    [/受付日|日付|date/i, 'reported_date'],
+    [/不具合|内容|備考|memo|note|description/i, 'details'],
+    [/状態|ステータス|status/i, 'status'],
+  ];
+  for (const [re, slug] of map) {
+    if (re.test(header)) return slug;
+  }
+  const ascii = normalizeFullWidth(header).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  return ascii || `col_${idx + 1}`;
+}
+
+function classifyColumnPII(header, values) {
+  const nonEmpty = values.filter((v) => v !== '' && v != null).map(String);
+
+  // 1. Check My Number (header OR mathematical 12-digit check-digit match)
+  const myNumHits = nonEmpty.filter((v) => isValidMyNumber(v)).length;
+  if (/マイナンバー|個人番号|my.?number/i.test(header) || (nonEmpty.length > 0 && myNumHits / nonEmpty.length >= 0.5)) {
+    return { pii: 'my_number', blocked: true, validCheckDigitCount: myNumHits };
+  }
+
+  // 2. Phone
+  const phoneHits = nonEmpty.filter((v) => /^0\d{1,4}-\d{1,4}-\d{3,4}$/.test(v) || /^0[789]0\d{8}$/.test(v)).length;
+  if (/電話|連絡先|携帯|tel|phone/i.test(header) || (nonEmpty.length > 0 && phoneHits / nonEmpty.length >= 0.5)) {
+    return { pii: 'phone', blocked: false };
+  }
+
+  // 3. Postal code
+  const zipHits = nonEmpty.filter((v) => /^〒?\d{3}-\d{4}$/.test(v)).length;
+  if (/郵便番号|postal|zip/i.test(header) || (nonEmpty.length > 0 && zipHits / nonEmpty.length >= 0.5)) {
+    return { pii: 'postal', blocked: false };
+  }
+
+  // 4. Email
+  const emailHits = nonEmpty.filter((v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)).length;
+  if (/メール|email/i.test(header) || (nonEmpty.length > 0 && emailHits / nonEmpty.length >= 0.5)) {
+    return { pii: 'email', blocked: false };
+  }
+
+  // 5. Birthdate
+  if (/生年月日|誕生|birth/i.test(header)) {
+    return { pii: 'birthdate', blocked: false };
+  }
+
+  // 6. Address
+  if (/住所|所在地|address/i.test(header)) {
+    return { pii: 'address', blocked: false };
+  }
+
+  // 7. Personal Name
+  if (/氏名|名前|フリガナ|ふりがな|通報者|full_?name|kana/i.test(header)) {
+    return { pii: 'name', blocked: false };
+  }
+
+  // 8. Sensitive medical / welfare / disability notes
+  if (/支援区分|要介護|障害|医療|病歴|アレルギー|support|care|medical/i.test(header)) {
+    return { pii: 'sensitive_health', blocked: false };
+  }
+
+  return { pii: 'none', blocked: false };
+}
+
+function inferFieldType(values, pii) {
+  if (pii === 'birthdate') return 'date';
+  if (pii === 'phone') return 'tel';
+  if (pii === 'email') return 'email';
+  const nonEmpty = values.filter((v) => v !== '' && v != null).map(String);
+  if (nonEmpty.length && nonEmpty.every((v) => /^\d{4}-\d{2}-\d{2}$/.test(v))) return 'date';
+  if (nonEmpty.length && nonEmpty.every((v) => /^-?\d+(\.\d+)?$/.test(v))) return 'number';
+  return 'text';
+}
+
+function makeMaskedSample(pii, type) {
+  switch (pii) {
+    case 'name': return '佐** **';
+    case 'phone': return '090-****-0000';
+    case 'address': return '東京都さくら町***';
+    case 'postal': return '150-****';
+    case 'birthdate': return '194*-**-**';
+    case 'email': return 'r***@example.jp';
+    case 'sensitive_health': return '[保護対象・要支援情報]';
+    case 'my_number': return '[BLOCKED_MY_NUMBER]';
+    default: return type === 'date' ? '2026-12-05' : 'Sample text';
+  }
+}
+
+export function parseKamiExcel(buffer, filename = 'uploaded.xlsx') {
+  const wb = XLSX.read(buffer, { type: 'buffer' });
+  const sheetName = wb.SheetNames[0];
+  const ws = wb.Sheets[sheetName];
+  const merges = ws['!merges'] || [];
+  const rawGrid = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+
+  // Detect header row: first row with >= 3 distinct non-empty cells that isn't a merged single banner
+  let headerRowIdx = 0;
+  let skippedBannerRows = 0;
+  for (let r = 0; r < Math.min(rawGrid.length, 15); r++) {
+    const row = rawGrid[r] || [];
+    const nonEmptyCount = row.filter((c) => String(c ?? '').trim() !== '').length;
+    const isMergedBanner = merges.some((m) => m.s.r === r && m.e.c - m.s.c >= 2);
+    if (nonEmptyCount >= 3 && !isMergedBanner) {
+      headerRowIdx = r;
+      break;
+    }
+    skippedBannerRows++;
+  }
+
+  const rawHeaders = (rawGrid[headerRowIdx] || []).map((h, i) => normalizeFullWidth(String(h ?? '') || `列${i + 1}`));
+  const rawDataRows = rawGrid
+    .slice(headerRowIdx + 1)
+    .filter((row) => row && row.some((c) => String(c ?? '').trim() !== ''));
+
+  const stats = {
+    filename,
+    sheetName,
+    mergedRangesDetected: merges.length,
+    skippedBannerRows,
+    warekiConvertedCount: 0,
+    fullWidthNormalizedCount: 0,
+    dittoFilledCount: 0,
+    totalRows: rawDataRows.length,
+    rawPreviewRows: rawGrid.slice(0, Math.min(rawGrid.length, 8)).map((r) => r.map((c) => String(c ?? ''))),
+  };
+
+  // Deduplicate slugs cleanly
+  const usedSlugs = new Set();
+  const colMeta = rawHeaders.map((header, i) => {
+    let slug = slugifyColumn(header, i);
+    if (usedSlugs.has(slug)) slug = `${slug}_${i + 1}`;
+    usedSlugs.add(slug);
+    return { index: i, header, slug };
+  });
+
+  // Normalize cells column-by-column with ditto fill-down, wareki->ISO, full-width->half-width
+  const lastNonDitto = new Array(colMeta.length).fill('');
+  const normalizedMatrix = rawDataRows.map((row) => {
+    return colMeta.map((col, cIdx) => {
+      const original = String(row[cIdx] ?? '').trim();
+      if (DITTO_MARKS.has(original)) {
+        stats.dittoFilledCount++;
+        return lastNonDitto[cIdx];
+      }
+
+      let val = original;
+      // Try Japanese era date conversion first
+      const iso = parseJapaneseEraDate(val);
+      if (iso) {
+        stats.warekiConvertedCount++;
+        val = iso;
+      } else {
+        const half = normalizeFullWidth(val);
+        if (half !== val) {
+          stats.fullWidthNormalizedCount++;
+          val = half;
+        }
+        // Clean leading postal mark 〒
+        if (/^〒\d{3}-\d{4}$/.test(val)) {
+          val = val.replace(/^〒/, '');
+        }
+      }
+
+      if (val !== '') lastNonDitto[cIdx] = val;
+      return val;
+    });
+  });
+
+  // Classify columns locally for PII + My Number blocking
+  const blockedColumns = [];
+  const keptColumns = [];
+
+  colMeta.forEach((col, cIdx) => {
+    const colValues = normalizedMatrix.map((row) => row[cIdx]);
+    const classification = classifyColumnPII(col.header, colValues);
+    const type = inferFieldType(colValues, classification.pii);
+
+    if (classification.blocked) {
+      blockedColumns.push({
+        slug: col.slug,
+        label: col.header,
+        pii: classification.pii,
+        validCheckDigitCount: classification.validCheckDigitCount || 0,
+        reasonEn: 'Refused locally under Japan My Number Act (番号法): Individual Numbers may never be stored in general municipal apps or internet-connected networks.',
+        reasonJa: 'マイナンバー法に基づきローカルで自動除外しました（一般業務用アプリ・インターネット接続系での保存禁止）。',
+      });
+    } else {
+      keptColumns.push({
+        slug: col.slug,
+        label: col.header,
+        type,
+        pii: classification.pii,
+        maskedSample: makeMaskedSample(classification.pii, type),
+      });
+    }
+  });
+
+  // Build clean records WITHOUT blocked My Number columns
+  const keptIndices = new Set(keptColumns.map((c) => colMeta.find((m) => m.slug === c.slug).index));
+  const cleanRows = normalizedMatrix.map((row) => {
+    const obj = {};
+    colMeta.forEach((col, cIdx) => {
+      if (keptIndices.has(cIdx)) {
+        obj[col.slug] = row[cIdx];
+      }
+    });
+    return obj;
+  });
+
+  // Privacy-safe summary for cloud LLMs (ZERO raw resident rows!)
+  const schemaSummaryForLLM = {
+    filename,
+    sheetName,
+    rowCount: cleanRows.length,
+    columns: keptColumns.map((c) => ({
+      slug: c.slug,
+      label: c.label,
+      type: c.type,
+      pii: c.pii,
+      maskedSample: c.maskedSample,
+    })),
+    blockedColumns: blockedColumns.map((b) => ({
+      label: b.label,
+      pii: b.pii,
+      blocked: true,
+    })),
+    kamiExcelFixes: {
+      skippedBannerRows: stats.skippedBannerRows,
+      mergedRangesDetected: stats.mergedRangesDetected,
+      warekiConvertedCount: stats.warekiConvertedCount,
+      fullWidthNormalizedCount: stats.fullWidthNormalizedCount,
+      dittoFilledCount: stats.dittoFilledCount,
+    },
+  };
+
+  return {
+    stats,
+    columns: keptColumns,
+    blockedColumns,
+    rows: cleanRows,
+    schemaSummaryForLLM,
+  };
+}
