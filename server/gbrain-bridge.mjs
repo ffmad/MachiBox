@@ -152,6 +152,41 @@ export async function reindexGbrain() {
   return { ok: true, engine: 'garrytan/gbrain (PGLite)', receipt, stats };
 }
 
+export async function getDocWithGraph(slug) {
+  const { docs } = listBrainDocs();
+  const doc = docs.find((d) => d.slug === slug);
+  if (!doc) return null;
+
+  // Compute local incoming backlinks from markdown
+  const localBacklinks = docs
+    .filter((d) => d.slug !== slug && d.wikilinks.includes(slug))
+    .map((d) => ({ slug: d.slug, title: d.title, type: d.type, relation: 'mentions' }));
+
+  let pgliteBacklinks = null;
+  let pgliteGraph = null;
+  if (hasGbrainBinary()) {
+    try {
+      const client = await getClient();
+      const bl = await client.getBacklinks(slug);
+      const gr = await client.traverseGraph(slug, { depth: 1 });
+      pgliteBacklinks = Array.isArray(bl) ? bl : bl?.backlinks || bl?.results || null;
+      pgliteGraph = gr || null;
+    } catch {
+      // Fallback to local backlinks cleanly
+    }
+  }
+
+  return {
+    ...doc,
+    backlinks: pgliteBacklinks?.length ? pgliteBacklinks : localBacklinks,
+    graphEdgeCount:
+      pgliteGraph?.edges?.length ??
+      pgliteGraph?.links?.length ??
+      (doc.wikilinks.length + localBacklinks.length),
+    graphEngine: pgliteBacklinks ? 'garrytan/gbrain PGLite Graph' : 'Markdown [[wikilinks]] Graph',
+  };
+}
+
 export async function queryBrain(queryText, limit = 6) {
   const docs = walkMarkdown(BRAIN_DIR);
   const docsBySlug = new Map(docs.map((d) => [d.slug, d]));

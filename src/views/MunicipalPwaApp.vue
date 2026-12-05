@@ -18,7 +18,11 @@ const records = ref([]);
 const loading = ref(true);
 const loadError = ref('');
 const isOffline = ref(!navigator.onLine);
+const simulateOffline = ref(false);
+const effectivelyOffline = computed(() => isOffline.value || simulateOffline.value);
 const usedOfflineCache = ref(false);
+const offlineQueue = ref([]);
+const QUEUE_KEY = computed(() => `machibox_queue_${props.slug}`);
 
 const search = ref('');
 const selectedDistrict = ref('');
@@ -55,19 +59,41 @@ const filteredRecords = computed(() => {
 const statusField = computed(() => spec.value?.fields?.find((f) => f.slug === 'evacuation_status' || f.slug === 'status'));
 
 const mascotLine = computed(() => {
-  if (isOffline.value) {
+  if (effectivelyOffline.value) {
     return lang.value === 'ja'
-      ? '通信が切れていますが、役場Mac Miniのローカルキャッシュで稼働中です！'
-      : 'Offline mode active — running smoothly from local PWA cache!';
+      ? {
+          headline: 'ネットなしでも動いてるよ！',
+          say: offlineQueue.value.length
+            ? `ローカルキャッシュで稼働中！未送信の更新 ${offlineQueue.value.length}件は通信が戻りしだい自動で役場SQLiteに同期するよ。`
+            : '地震などで通信が切れても、現場のスマホだけで名簿の閲覧と安否更新ができるよ！',
+        }
+      : {
+          headline: 'Zero internet? Still running!',
+          say: offlineQueue.value.length
+            ? `Running from local PWA cache. ${offlineQueue.value.length} queued field update(s) will auto-sync when network returns!`
+            : 'Even after a quake knocks out the web, cached records & field status updates keep working locally.',
+        };
   }
   if (role.value === 'clerk' && pinVerified.value) {
     return lang.value === 'ja'
-      ? '職員モード認証済みです。現場から1タップで安否・支援状況を更新できます。'
-      : 'Clerk PIN verified. Tap any status button to update field records directly in local SQLite.';
+      ? {
+          headline: '職員モードOK！現場から1タップ更新！',
+          say: '安否・支援状況のボタンを押すと、役場Mac MiniのローカルSQLiteに即保存＆監査ログ記録されるよ。',
+        }
+      : {
+          headline: 'Clerk PIN verified!',
+          say: 'Tap any field status button to save directly into City Hall’s local SQLite & immutable audit log.',
+        };
   }
   return lang.value === 'ja'
-    ? '公開ビューでは氏名・電話番号・医療情報を自動マスクしています。職員は右上でPIN認証してください。'
-    : 'Public view auto-masks names, phone numbers & sensitive health notes. Tap Clerk Mode to unlock with PIN.';
+    ? {
+        headline: '個人情報はしっかりマスク中！',
+        say: '公開ビューでは氏名・電話・住所番地・医療区分を隠してるよ。職員さんは右上の「職員モード」を押してね！',
+      }
+    : {
+        headline: 'Citizen PII auto-masked!',
+        say: 'Public view hides names, phone numbers & health details. Tap Clerk PIN (2026) to unlock full field view.',
+      };
 });
 
 async function fetchRecords() {
@@ -142,8 +168,56 @@ async function submitPin() {
   await fetchRecords();
 }
 
+async function persistCache() {
+  try {
+    localStorage.setItem(CACHE_KEY.value, JSON.stringify({ spec: spec.value, records: records.value, cachedAt: new Date().toISOString() }));
+  } catch {}
+}
+
+function saveQueue() {
+  try {
+    localStorage.setItem(QUEUE_KEY.value, JSON.stringify(offlineQueue.value));
+  } catch {}
+}
+
+async function flushOfflineQueue() {
+  if (effectivelyOffline.value || offlineQueue.value.length === 0 || !pinVerified.value) return;
+  const remaining = [];
+  for (const item of offlineQueue.value) {
+    try {
+      const res = await fetch(`/api/apps/${props.slug}/records/${item.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'X-Clerk-Pin': clerkPin.value },
+        body: JSON.stringify(item.patch),
+      });
+      if (!res.ok) remaining.push(item);
+    } catch {
+      remaining.push(item);
+    }
+  }
+  offlineQueue.value = remaining;
+  saveQueue();
+  if (remaining.length === 0) await fetchRecords();
+}
+
+async function toggleOfflineSim() {
+  simulateOffline.value = !simulateOffline.value;
+  if (!simulateOffline.value) {
+    await flushOfflineQueue();
+  }
+}
+
 async function quickUpdateStatus(record, newStatus) {
   if (role.value !== 'clerk' || !pinVerified.value || !statusField.value) return;
+  const patch = { [statusField.value.slug]: newStatus };
+  if (effectivelyOffline.value) {
+    const idx = records.value.findIndex((r) => r.id === record.id);
+    if (idx !== -1) records.value[idx] = { ...records.value[idx], ...patch };
+    offlineQueue.value.push({ id: record.id, patch, queuedAt: new Date().toISOString() });
+    saveQueue();
+    await persistCache();
+    return;
+  }
   updatingId.value = record.id;
   try {
     const res = await fetch(`/api/apps/${props.slug}/records/${record.id}`, {
@@ -152,14 +226,20 @@ async function quickUpdateStatus(record, newStatus) {
         'Content-Type': 'application/json',
         'X-Clerk-Pin': clerkPin.value,
       },
-      body: JSON.stringify({ [statusField.value.slug]: newStatus }),
+      body: JSON.stringify(patch),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Update failed');
     const idx = records.value.findIndex((r) => r.id === record.id);
     if (idx !== -1) records.value[idx] = data.record;
+    await persistCache();
   } catch (err) {
-    alert(err.message);
+    // Graceful network-drop fallback into offline queue!
+    const idx = records.value.findIndex((r) => r.id === record.id);
+    if (idx !== -1) records.value[idx] = { ...records.value[idx], ...patch };
+    offlineQueue.value.push({ id: record.id, patch, queuedAt: new Date().toISOString() });
+    saveQueue();
+    await persistCache();
   } finally {
     updatingId.value = null;
   }
@@ -221,7 +301,7 @@ async function createNewRecord() {
 
 function onOnline() {
   isOffline.value = false;
-  fetchRecords();
+  flushOfflineQueue().then(() => fetchRecords());
 }
 function onOffline() {
   isOffline.value = true;
@@ -231,6 +311,11 @@ onMounted(() => {
   // Bind dedicated PWA manifest for this generated municipal app!
   const link = document.getElementById('pwa-manifest-link');
   if (link) link.setAttribute('href', `/api/apps/${props.slug}/manifest.webmanifest`);
+  try {
+    offlineQueue.value = JSON.parse(localStorage.getItem(QUEUE_KEY.value) || '[]');
+  } catch {
+    offlineQueue.value = [];
+  }
   window.addEventListener('online', onOnline);
   window.addEventListener('offline', onOffline);
   fetchRecords();
@@ -260,6 +345,13 @@ onUnmounted(() => {
         </div>
 
         <div class="pwa-actions">
+          <button
+            class="lang-btn"
+            :class="{ 'offline-sim-on': simulateOffline }"
+            @click="toggleOfflineSim"
+          >
+            {{ effectivelyOffline ? '📡 Offline ON' : '🟢 Online' }}
+          </button>
           <button class="lang-btn" @click="lang = lang === 'ja' ? 'en' : 'ja'">
             {{ lang === 'ja' ? 'EN' : '日本語' }}
           </button>
@@ -285,18 +377,23 @@ onUnmounted(() => {
 
     <main class="pwa-main">
       <!-- Offline Survival Banner -->
-      <div v-if="isOffline || usedOfflineCache" class="offline-banner">
-        <strong>📡 {{ lang === 'ja' ? 'オフライン稼働中（ローカルキャッシュ）' : 'OFFLINE MODE — Local PWA Cache Active' }}</strong>
-        <span>{{ lang === 'ja' ? '停電・通信断でも役場Mac Miniから同期済みの名簿を閲覧できます。' : 'No internet required. Showing locally cached municipal records.' }}</span>
+      <div v-if="effectivelyOffline || usedOfflineCache || offlineQueue.length" class="offline-banner">
+        <strong>📡 {{ lang === 'ja' ? '災害時オフライン稼働中（ローカルPWAキャッシュ）' : 'EARTHQUAKE / OFFLINE MODE — Local PWA Cache Active' }}</strong>
+        <span>
+          {{ lang === 'ja'
+            ? `通信が切れても閲覧・安否更新できます。未同期キュー：${offlineQueue.length}件`
+            : `Internet not required. Queued updates awaiting sync: ${offlineQueue.length}` }}
+        </span>
       </div>
 
       <!-- Talkative Machibako Header Strip -->
       <div class="card companion-strip">
         <MachibakoSays
-          :pose="isOffline ? 'working' : role === 'clerk' && pinVerified ? 'happy' : 'working'"
-          :say="mascotLine"
+          :pose="effectivelyOffline ? 'working' : role === 'clerk' && pinVerified ? 'happy' : 'working'"
+          :headline="mascotLine.headline"
+          :say="mascotLine.say"
           :subsay="lang === 'ja' ? `保存先: 役場Mac Mini (data/apps/${slug}/prod.sqlite) · 全${records.length}件` : `Storage: City Hall Mac Mini (data/apps/${slug}/prod.sqlite) · ${records.length} records`"
-          :size="76"
+          :size="80"
           :clickable="false"
         />
       </div>
@@ -525,6 +622,12 @@ onUnmounted(() => {
   padding: 6px 12px;
   font-size: 14px;
   font-weight: 700;
+}
+
+.lang-btn.offline-sim-on {
+  background: #d97706;
+  border-color: #fde68a;
+  color: #fff;
 }
 
 .role-toggle {

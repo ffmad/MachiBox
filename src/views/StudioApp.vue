@@ -80,29 +80,126 @@ const settingsPublicUrl = ref('');
 const settingsForceReplay = ref(false);
 const settingsKeys = ref({ GEMINI_API_KEY: '', OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '' });
 
-// Talkative Konpe-style Machibako tip cycler
+// Talkative Konpe-style Machibako voice & quick-ask chips
 const tipIndex = ref(0);
+const customWhisper = ref(null); // { pose?, headline, say, sub }
+
+const quickChips = computed(() =>
+  lang.value === 'ja'
+    ? [
+        { id: 'mynumber', label: '💬 マイナンバーって？' },
+        { id: 'quake', label: '📡 地震でネットが切れたら？' },
+        { id: 'rollback', label: '⏪ 失敗したら戻せる？' },
+        { id: 'macmini', label: '📦 なぜMac Mini？' },
+      ]
+    : [
+        { id: 'mynumber', label: '💬 Why block My Number?' },
+        { id: 'quake', label: '📡 What if Wi-Fi dies?' },
+        { id: 'rollback', label: '⏪ Can I undo changes?' },
+        { id: 'macmini', label: '📦 Why a Mac Mini?' },
+      ]
+);
+
+function handleMachibakoChip(chip) {
+  const jaMap = {
+    mynumber: {
+      pose: 'alert',
+      headline: '法律で絶対ダメなんだよ！',
+      say: 'マイナンバーは番号法（最大懲役4年）で一般アプリへの保存が禁止。だから役場のMacの中で見つけた瞬間に除外するよ！',
+      sub: '出典 GBrain: [[regulations/my-number-act]]（総務省令第85号チェックディジット検証）',
+    },
+    quake: {
+      pose: 'working',
+      headline: 'ネットなしでも動くよ！',
+      say: 'スマホに入れたPWAと役場のMac MiniのSQLiteだけで稼働！通信断の間の安否更新もローカルに貯めて、復旧したら自動同期するよ。',
+      sub: '出典 GBrain: [[use-cases/01-evacuation-roster]] · Service Worker + ローカルキャッシュ',
+    },
+    rollback: {
+      pose: 'happy',
+      headline: '1クリックで元どおり！',
+      say: '変更のまえに本番SQLiteをまるごと複製（VACUUM INTO）して事前テスト！もし気に入らなければボタン1つで前のデータごと戻せるよ。',
+      sub: '出典 GBrain: [[regulations/procurement-ringi-kairan]] · 全変更を監査ログに記録',
+    },
+    macmini: {
+      pose: 'happy',
+      headline: '1台10万円台で役場に置けるよ！',
+      say: '住民の個人情報はクラウドに出さず役場の箱の中に。令和7年改正の少額随意契約（150万円未満）で入札なしに導入できる規模だよ！',
+      sub: '出典 GBrain: [[regulations/three-layer-separation]] · [[regulations/procurement-ringi-kairan]]',
+    },
+  };
+  const enMap = {
+    mynumber: {
+      pose: 'alert',
+      headline: 'Strictly illegal outside Layer 1!',
+      say: 'Japan’s My Number Act carries up to 4 years prison for storing Individual Numbers in regular apps—so I verify the 12-digit check-digit locally and drop the column!',
+      sub: 'GBrain citation: [[regulations/my-number-act]]',
+    },
+    quake: {
+      pose: 'working',
+      headline: 'Keeps running with zero internet!',
+      say: 'The installed phone PWA + City Hall Mac Mini SQLite run completely offline. Status taps queue locally and auto-sync when power/network returns.',
+      sub: 'GBrain citation: [[use-cases/01-evacuation-roster]]',
+    },
+    rollback: {
+      pose: 'happy',
+      headline: '1-click undo — DB and all!',
+      say: 'Every Day-2 change runs on a VACUUM INTO shadow clone first. Before touching prod, I snapshot SQLite so you can roll back both schema and data anytime.',
+      sub: 'GBrain citation: [[regulations/procurement-ringi-kairan]]',
+    },
+    macmini: {
+      pose: 'happy',
+      headline: 'One $599 box — zero SaaS lock-in!',
+      say: 'Citizen PII never leaves City Hall, fitting Japan’s ~200 1-person IT towns and staying far below the ¥1.5M small-contract threshold (少額随意契約).',
+      sub: 'GBrain citation: [[regulations/three-layer-separation]]',
+    },
+  };
+  customWhisper.value = (lang.value === 'ja' ? jaMap : enMap)[chip.id] || null;
+}
+
 const tipsJa = [
-  '住民の氏名や電話番号は役場のMac Miniから一歩も外に出ません！AIには項目名だけを渡しています。',
-  '「神Excel」の和暦や「〃」も、ぜんぶローカルで自動整形しますよ。',
-  '稟議書の承認ハンコを押すまで本番には反映されないので、安心して試せます！',
-  '災害でネットが切れても、スマホに入れたPWAと役場Mac Miniだけで動き続けます。',
+  { headline: 'まかせて！', say: '住民の氏名や電話番号は役場のMac Miniから一歩も外に出ないよ！AIには項目名だけ渡してるんだ。' },
+  { headline: '神Excelも得意だよ！', say: '和暦や「〃」や全角数字も、ぜんぶローカルで一瞬できれいに直すよ。' },
+  { headline: 'ハンコが公開スイッチ！', say: '稟議書に「承認」ハンコを押すまで本番には出ないから、50代の職員さんでも安心だよ！' },
+  { headline: '停電・通信断もOK！', say: 'スマホのPWAと役場Mac Miniだけで動き続けるから、災害の現場でも頼りにしてね！' },
 ];
 const tipsEn = [
-  'Zero resident rows ever leave City Hall! Only masked column headers go to the LLM.',
-  'Kami-Excel quirks like 令和 dates, full-width digits, and 〃 ditto marks are cleaned 100% locally.',
-  'Nothing goes live until the manager stamps 承認 on the Ringi sheet—and rollback is 1 click!',
-  'Even if the internet dies after an earthquake, the Mac Mini box and installed phone PWA keep working.',
+  { headline: 'Leave it to me!', say: 'Zero resident rows ever leave City Hall—only masked column headers touch the LLM.' },
+  { headline: 'Kami-Excel? Easy!', say: 'I normalize 和暦 era dates, full-width digits, and 〃 dittos 100% locally.' },
+  { headline: 'Hanko = Deploy Gate!', say: 'Nothing goes live until you stamp 承認 on the Ringi sheet—and rollback is 1 click.' },
+  { headline: 'Quake-proof local box!', say: 'Even if the internet goes dark, your Mac Mini and installed phone PWA keep running.' },
 ];
-const customTip = ref('');
 
 function tapMachibako() {
   const arr = lang.value === 'ja' ? tipsJa : tipsEn;
-  customTip.value = arr[tipIndex.value % arr.length];
+  const pick = arr[tipIndex.value % arr.length];
+  customWhisper.value = {
+    pose: 'happy',
+    headline: pick.headline,
+    say: pick.say,
+    sub: lang.value === 'ja' ? '（もう一度タップで別のひとこと）' : '(Tap Machibako again for another note)',
+  };
   tipIndex.value++;
 }
 
+function selectTheme(th) {
+  selectedTheme.value = th.id;
+  customWhisper.value = lang.value === 'ja'
+    ? {
+        pose: 'happy',
+        headline: 'いいデザインだね！',
+        say: `「${th.nameJa}」を選んだよ。次の画面で実際にセキュリティ攻撃テストをしてみよう！`,
+        sub: th.descJa,
+      }
+    : {
+        pose: 'happy',
+        headline: 'Nice look!',
+        say: `Picked "${th.nameEn}". Ready to build the SQLite app and run live security probes!`,
+        sub: th.descEn,
+      };
+}
+
 const mascotPose = computed(() => {
+  if (customWhisper.value?.pose) return customWhisper.value.pose;
   if (errorBanner.value) return 'alert';
   if (busy.value) return 'working';
   if (activeTab.value === 'create') {
@@ -114,111 +211,132 @@ const mascotPose = computed(() => {
 });
 
 const mascotSpeech = computed(() => {
-  if (customTip.value) {
-    return { say: customTip.value, sub: lang.value === 'ja' ? '（もう一度タップで別のヒント）' : '(Tap Machibako again for another tip)' };
+  if (customWhisper.value) return customWhisper.value;
+  if (busy.value) {
+    return lang.value === 'ja'
+      ? { headline: 'いそいで調べてるよ…', say: '役場Mac Miniの中でローカル検証を進めています。ちょっと待っててね！', sub: '' }
+      : { headline: 'Working on it…', say: 'Running local verification on the City Hall Mac Mini.', sub: '' };
   }
   if (activeTab.value === 'brain') {
     return lang.value === 'ja'
       ? {
-          say: 'ここが「まちばこ」の頭脳（GBrain）です！日本の自治体事例12件と法律ルールをローカル検索できます。',
-          sub: 'Markdown + [[wikilinks]] + PGLite で、アプリ作成時に法令・個人情報ルールを自動参照します。',
+          headline: 'ここがぼくの頭脳（GBrain）だよ！',
+          say: '日本の自治体事例12件と法律ルールをPGLiteでローカル検索できるよ。気になるカードを押してみて！',
+          sub: 'Markdown + [[wikilinks]] で法令どうしが繋がっています。',
         }
       : {
-          say: 'Welcome to MachiBox’s local GBrain! Search 12+ Japanese municipal playbooks & laws offline.',
-          sub: 'Powered by garrytan/gbrain (PGLite + Markdown [[wikilinks]]) to ground every civic spec.',
+          headline: 'Meet my local Municipal GBrain!',
+          say: '12 real Japanese town hall playbooks + 4 laws indexed in embedded PGLite. Click any card to traverse [[wikilinks]]!',
+          sub: 'Powered by garrytan/gbrain (PGLite + CJK FTS).',
         };
   }
   if (activeTab.value === 'manage') {
     if (day2PlanResult.value && !day2Stamped.value) {
       return lang.value === 'ja'
         ? {
-            say: `シャドウDBで全${day2PlanResult.value.shadowResult.rowsAfter}件の移行テスト完了！データ消失0件です。ハンコを押せば即反映します！`,
+            headline: '0件ロス！安全に足せたよ！',
+            say: `シャドウDBで全${day2PlanResult.value.shadowResult.rowsAfter}件の移行テスト合格！ハンコを押せばスマホにも即反映するよ！`,
             sub: '万が一のときも1クリックで前のバージョンとSQLiteデータに戻せます。',
           }
         : {
-            say: `Shadow SQLite test passed: ${day2PlanResult.value.shadowResult.rowsAfter} rows migrated, 0 lost! Stamp 承認 to update live.`,
-            sub: 'Full pre-change SQLite snapshot saved — 1-click rollback anytime.',
+            headline: '0 rows lost — shadow test passed!',
+            say: `Migrated all ${day2PlanResult.value.shadowResult.rowsAfter} rows on a VACUUM INTO clone! Stamp 承認 to update phones live.`,
+            sub: 'Pre-change SQLite snapshot saved for 1-click rollback.',
           };
     }
     return lang.value === 'ja'
       ? {
-          say: '役場のMac Miniで稼働中のアプリを管理できます。項目追加も「日本語でお願い」するだけで安全に移行します！',
-          sub: 'QRコードをスマホで読み取ると、現場職員のスマホにPWAとしてインストールできます。',
+          headline: '運用もまかせて！',
+          say: '項目追加も「ふだんの日本語」で頼むだけ！まずはコピーDBで試してから安全に反映するよ。',
+          sub: 'QRコードをスマホで読み取ると現場用PWAとしてインストールできます。',
         }
       : {
-          say: 'Manage live apps on City Hall’s Mac Mini. Ask for Day-2 changes in plain language with shadow-DB safety!',
-          sub: 'Scan the QR code on a phone to install the standalone municipal PWA.',
+          headline: 'Day-2 ops? Leave it to me!',
+          say: 'Ask for changes in plain words—I test every SQL migration on a shadow clone first!',
+          sub: 'Scan the QR code on a phone to install the standalone PWA.',
         };
   }
 
-  // Create wizard speech
+  // Create wizard speech (Konpe cadence!)
   if (step.value === 1) {
     if (importData.value?.blockedColumns?.length) {
       return lang.value === 'ja'
         ? {
-            say: 'ちょっと待った！マイナンバー列を見つけたので、法律（番号法）に従いローカルで自動除外しました！',
-            sub: `和暦 ${importData.value.stats.warekiConvertedCount}件・〃 ${importData.value.stats.dittoFilledCount}件も自動で綺麗に整形済みです。次へ進みましょう！`,
+            headline: 'ちょっと待った！マイナンバー発見！',
+            say: '法律（番号法）で保存禁止だから、ローカルで自動除外したよ！和暦や「〃」もぜんぶ直しておいたよ。',
+            sub: `和暦 ${importData.value.stats.warekiConvertedCount}件・〃 ${importData.value.stats.dittoFilledCount}件を整形済み · 0件の住民データも外に出していません`,
           }
         : {
-            say: 'Hold on! I caught a My Number column (20/20 valid check-digits) and REFUSED it locally under the My Number Act!',
-            sub: `Also cleaned ${importData.value.stats.warekiConvertedCount} Japanese era dates & ${importData.value.stats.dittoFilledCount} 〃 ditto marks locally.`,
+            headline: 'Hold on — My Number column caught!',
+            say: 'Refused locally (20/20 valid check-digits) under Japan’s My Number Act! Also cleaned your Kami-Excel quirks.',
+            sub: `${importData.value.stats.warekiConvertedCount} 和暦 dates & ${importData.value.stats.dittoFilledCount} 〃 dittos normalized locally`,
           };
     }
     return lang.value === 'ja'
       ? {
-          say: 'こんにちは！町役場の「まちばこ」です。お困りのExcelファイルをここにポンッと入れてください！',
-          sub: 'プログラミング知識はゼロで大丈夫。まずは下の「避難行動要支援者名簿（神Excel）」でお試しできます。',
+          headline: 'まかせて！神Excel、入れてみて！',
+          say: 'こんにちは、町役場の「まちばこ」だよ。むずかしい設定はいらないから、まずは下の名簿を押してみてね！',
+          sub: '結合セル・和暦・全角・マイナンバー混入まで、役場のMacの中でぜんぶ見抜きます。',
         }
       : {
-          say: 'Hello! I’m Machibako. Drop your messy town hall Excel file here—no coding or DevOps needed!',
-          sub: 'Try the synthetic Japanese Evacuation-Assistance Roster (Kami-Excel) with 1 click below.',
+          headline: 'Leave it to me! Drop your Kami-Excel!',
+          say: 'Hi, I’m Machibako! No coding or cloud setup—click the Evacuation Roster below to watch me clean & harden it.',
+          sub: 'All resident rows stay 100% inside City Hall’s Mac Mini.',
         };
   }
   if (step.value === 2) {
     return lang.value === 'ja'
       ? {
-          say: questionsData.value?.mascotIntroJa || 'あと3つだけチェックして、お好みの画面デザインを選んでください！',
-          sub: '選んだ内容はそのまま安全な設計書（civic-spec.json）に変換されます。',
+          headline: 'あと3つだけ教えてね！',
+          say: questionsData.value?.mascotIntroJa || 'チェックを入れて、好きな画面デザインを選ぶだけで安全な設計書を作るよ！',
+          sub: 'GBrainの自治体法令ルールを自動で組み込んでいます。',
         }
       : {
-          say: questionsData.value?.mascotIntroEn || 'Check 3 quick questions and pick a calm visual theme for your staff!',
-          sub: 'Your checkboxes compile into a strict executable civic-spec.json.',
+          headline: 'Just 3 quick checkboxes!',
+          say: questionsData.value?.mascotIntroEn || 'Pick your town’s rules & favorite calm theme—I’ll compile a strict civic-spec.json!',
+          sub: 'Grounded in local GBrain Japanese municipal regulations.',
         };
   }
   if (step.value === 3) {
     if (activeProbeReport.value && !activeProbeReport.value.allPassed) {
       return lang.value === 'ja'
         ? {
-            say: 'あぶない！公開前セキュリティ攻撃テストで危険が見つかりました。このままでは住民情報が漏れてしまいます！',
-            sub: '下の「セキュリティ自動修正」を押してください。私が設計書を直して再テストします！',
+            headline: 'あぶない！穴が見つかったよ！',
+            say: 'このまま公開すると住民の電話番号が見えちゃう！赤いボタンを押してくれたら、設計書を直して再テストするよ！',
+            sub: '実際のHTTP攻撃テストで未認証200と個人情報露出を検出しました。',
           }
         : {
-            say: 'Alert! Live HTTP security probes caught real exposures in the initial draft—we cannot publish this yet!',
-            sub: 'Click "Auto-Harden & Re-Test" to patch civic-spec.json and re-run all 4 probes.',
+            headline: 'Whoa — security holes caught!',
+            say: 'Live HTTP probes exposed unauthenticated access and phone numbers! Hit Auto-Harden and I’ll patch & re-probe.',
+            sub: 'Publishing is locked until all 4 real HTTP checks pass GREEN.',
           };
     }
     if (activeProbeReport.value?.allPassed && !stampedLive.value) {
       return lang.value === 'ja'
         ? {
-            say: '全4項目のセキュリティ検証に合格（GREEN）しました！稟議書を確認して、赤い「承認」ハンコを押してください！',
-            sub: '承認ハンコを押した瞬間、役場Mac MiniのローカルSQLiteでアプリが公開されます。',
+            headline: 'ぜんぶ合格！ハンコを押してね！',
+            say: '4つの攻撃テストがすべてGREENになったよ！稟議書を見て、赤い「承認」ハンコを押したら公開だよ！',
+            sub: '役場の「回覧・稟議」をそのまま安全な公開ゲートにしました。',
           }
         : {
-            say: 'All 4 live security probes passed GREEN! Review the 1-page Ringi sheet and stamp 承認 to publish!',
-            sub: 'We didn’t fight Japanese bureaucracy—we made its approval stamp the deploy gate.',
+            headline: 'All 4 GREEN! Time to stamp 承認!',
+            say: 'Every live HTTP probe passed! Review the 1-page Ringi sheet and stamp 承認 to publish to the Mac Mini.',
+            sub: 'We didn’t fight Japanese bureaucracy—we made its stamp the deploy gate.',
           };
     }
     return lang.value === 'ja'
       ? {
-          say: '承認完了！役場Mac Miniでアプリが公開されました！右のQRコードからスマホでも開けますよ！',
-          sub: '次は「運用・Day-2変更」で、項目の安全追加や1クリックロールバックも試せます。',
+          headline: 'できた！スマホで開いてみて！',
+          say: '承認完了！役場Mac Miniで公開されたよ。QRコードを読み取るか、次はDay-2の項目追加も試してみよう！',
+          sub: '職員モードPINは「2026」・公開画面は個人情報を自動マスク中。',
         }
       : {
-          say: 'Stamped 承認 & Published Live on City Hall’s Mac Mini! Scan the QR code to open the PWA on a phone.',
-          sub: 'Jump to "Manage & Day-2" to test a zero-data-loss shadow DB migration & 1-click rollback.',
+          headline: 'Done! Scan the QR on a phone!',
+          say: 'Stamped 承認 & live on City Hall’s Mac Mini! Open the PWA (Clerk PIN: 2026) or test a Day-2 shadow migration.',
+          sub: 'Every record & audit entry lives safely in local SQLite.',
         };
   }
-  return { say: '', sub: '' };
+  return { headline: '', say: '', sub: '' };
 });
 
 async function refreshStatus() {
@@ -254,7 +372,7 @@ async function openBrainDoc(slug) {
 async function loadSampleExcel(sampleId) {
   busy.value = true;
   errorBanner.value = '';
-  customTip.value = '';
+  customWhisper.value = null;
   try {
     const res = await fetch(`/api/import/sample/${sampleId}`, { method: 'POST' });
     const data = await res.json();
@@ -274,7 +392,7 @@ async function handleFileUpload(ev) {
   if (!file) return;
   busy.value = true;
   errorBanner.value = '';
-  customTip.value = '';
+  customWhisper.value = null;
   try {
     const buf = await file.arrayBuffer();
     const bytes = new Uint8Array(buf);
@@ -303,7 +421,7 @@ async function goToQuestions() {
   if (!importData.value) return;
   busy.value = true;
   errorBanner.value = '';
-  customTip.value = '';
+  customWhisper.value = null;
   try {
     const res = await fetch('/api/factory/questions', {
       method: 'POST',
@@ -339,7 +457,7 @@ function toggleOption(qId, optId) {
 async function buildAndProbe() {
   busy.value = true;
   errorBanner.value = '';
-  customTip.value = '';
+  customWhisper.value = null;
   hardenResult.value = null;
   approvalResult.value = null;
   stampedLive.value = false;
@@ -374,7 +492,7 @@ async function runAutoHarden() {
   if (!provisioned.value) return;
   busy.value = true;
   errorBanner.value = '';
-  customTip.value = '';
+  customWhisper.value = null;
   try {
     const slug = provisioned.value.spec.slug;
     const res = await fetch(`/api/factory/harden/${slug}`, { method: 'POST' });
@@ -394,7 +512,7 @@ async function stampAndApprove() {
   if (!provisioned.value) return;
   busy.value = true;
   errorBanner.value = '';
-  customTip.value = '';
+  customWhisper.value = null;
   try {
     const slug = provisioned.value.spec.slug;
     const res = await fetch(`/api/factory/approve/${slug}`, {
@@ -431,7 +549,7 @@ async function loadManagedApp(slug) {
 
 async function openManageTab(slug) {
   activeTab.value = 'manage';
-  customTip.value = '';
+  customWhisper.value = null;
   await refreshStatus();
   const target = slug || selectedAppSlug.value || apps.value[0]?.slug;
   if (target) await loadManagedApp(target);
@@ -443,7 +561,7 @@ async function runDay2Plan() {
   errorBanner.value = '';
   day2Stamped.value = false;
   day2Message.value = '';
-  customTip.value = '';
+  customWhisper.value = null;
   try {
     const res = await fetch(`/api/apps/${selectedAppSlug.value}/day2/plan`, {
       method: 'POST',
@@ -581,14 +699,14 @@ onMounted(async () => {
 
       <!-- Navigation Tabs -->
       <nav class="nav-tabs">
-        <button class="nav-tab" :class="{ active: activeTab === 'create' }" @click="activeTab = 'create'; customTip = ''">
+        <button class="nav-tab" :class="{ active: activeTab === 'create' }" @click="activeTab = 'create'; customWhisper = null">
           ① {{ lang === 'ja' ? 'Excelから新規作成' : 'Create from Excel' }}
         </button>
         <button class="nav-tab" :class="{ active: activeTab === 'manage' }" @click="openManageTab()">
           ② {{ lang === 'ja' ? '運用・Day-2変更' : 'Manage & Day-2' }}
           <span v-if="apps.length" class="tab-count">{{ apps.length }}</span>
         </button>
-        <button class="nav-tab" :class="{ active: activeTab === 'brain' }" @click="activeTab = 'brain'; customTip = ''">
+        <button class="nav-tab" :class="{ active: activeTab === 'brain' }" @click="activeTab = 'brain'; customWhisper = null">
           ③ {{ lang === 'ja' ? '自治体GBrain知識ベース' : 'Municipal GBrain' }}
           <span v-if="brainList.useCases.length" class="tab-count">{{ brainList.useCases.length }}</span>
         </button>
@@ -601,10 +719,13 @@ onMounted(async () => {
         <section class="card mascot-stage">
           <MachibakoSays
             :pose="mascotPose"
+            :headline="mascotSpeech.headline"
             :say="mascotSpeech.say"
             :subsay="mascotSpeech.sub"
-            :size="104"
+            :chips="quickChips"
+            :size="108"
             @tap="tapMachibako"
+            @chip="handleMachibakoChip"
           />
         </section>
 
@@ -779,7 +900,7 @@ onMounted(async () => {
                   type="button"
                   class="theme-card"
                   :class="{ selected: selectedTheme === th.id }"
-                  @click="selectedTheme = th.id"
+                  @click="selectTheme(th)"
                 >
                   <div class="swatch-row">
                     <span v-for="c in th.swatch" :key="c" class="swatch-dot" :style="{ background: c }" />
@@ -1093,7 +1214,12 @@ onMounted(async () => {
               <div>
                 <h2 class="stage-title">🧠 {{ lang === 'ja' ? '自治体ナレッジベース（garrytan/gbrain + PGLite）' : 'Municipal Knowledge Brain (garrytan/gbrain + PGLite)' }}</h2>
                 <div class="muted-small">
-                  {{ brainList.status?.engine }} · {{ brainList.useCases.length }} {{ lang === 'ja' ? '自治体ユースケース' : 'Use Cases' }} · {{ brainList.regulations.length }} {{ lang === 'ja' ? '法令ガイド' : 'Regulations' }}
+                  {{ brainList.status?.engine }}
+                  <template v-if="brainList.status?.pgliteStats">
+                    · <strong>{{ brainList.status.pgliteStats.page_count }} pages</strong>
+                    · <strong>{{ brainList.status.pgliteStats.chunk_count }} chunks</strong>
+                    · <strong>{{ brainList.status.pgliteStats.link_count }} [[wikilinks]]</strong>
+                  </template>
                 </div>
               </div>
               <span class="badge badge-green">
@@ -1147,14 +1273,40 @@ onMounted(async () => {
               </button>
             </div>
 
-            <!-- Markdown Reader Modal -->
+            <!-- Markdown Reader Modal with Live GBrain Graph Traversal -->
             <div v-if="activeBrainDoc" class="modal-backdrop" @click.self="activeBrainDoc = null">
               <div class="card modal-doc">
                 <div class="stage-header-row">
                   <h3>{{ activeBrainDoc.title }}</h3>
                   <button class="btn btn-outline btn-sm" @click="activeBrainDoc = null">✕</button>
                 </div>
-                <div class="mono muted-small">brain/{{ activeBrainDoc.path }}</div>
+                <div class="mono muted-small">
+                  brain/{{ activeBrainDoc.path }} · {{ activeBrainDoc.graphEngine }} ({{ activeBrainDoc.graphEdgeCount }} edges)
+                </div>
+                <div v-if="activeBrainDoc.wikilinks?.length || activeBrainDoc.backlinks?.length" class="graph-nav-bar">
+                  <div v-if="activeBrainDoc.wikilinks?.length" class="graph-row">
+                    <strong>↗ Outgoing [[wikilinks]]:</strong>
+                    <button
+                      v-for="wl in activeBrainDoc.wikilinks"
+                      :key="wl"
+                      class="cite-chip clickable-chip"
+                      @click="openBrainDoc(wl)"
+                    >
+                      [[{{ wl }}]]
+                    </button>
+                  </div>
+                  <div v-if="activeBrainDoc.backlinks?.length" class="graph-row">
+                    <strong>↙ Incoming Backlinks ({{ activeBrainDoc.backlinks.length }}):</strong>
+                    <button
+                      v-for="bl in activeBrainDoc.backlinks.slice(0, 8)"
+                      :key="bl.slug || bl.source_slug"
+                      class="cite-chip clickable-chip"
+                      @click="openBrainDoc((bl.slug || bl.source_slug || '').replace(/\.md$/, ''))"
+                    >
+                      [[{{ (bl.slug || bl.source_slug || '').replace(/\.md$/, '') }}]]
+                    </button>
+                  </div>
+                </div>
                 <pre class="md-pre">{{ activeBrainDoc.body }}</pre>
               </div>
             </div>
@@ -1663,6 +1815,30 @@ onMounted(async () => {
   padding: 2px 8px;
   border-radius: 6px;
   color: var(--indigo);
+}
+
+.clickable-chip:hover {
+  background: var(--indigo);
+  color: #fff;
+}
+
+.graph-nav-bar {
+  margin: 10px 0;
+  padding: 10px 12px;
+  background: #f0f5fc;
+  border: 1px solid #c5daf4;
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.graph-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .questions-stack {

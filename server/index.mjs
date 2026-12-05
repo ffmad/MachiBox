@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import QRCode from 'qrcode';
 
 import { parseKamiExcel } from './kami-excel.mjs';
-import { listBrainDocs, getGbrainStatus, queryBrain } from './gbrain-bridge.mjs';
+import { listBrainDocs, getGbrainStatus, queryBrain, getDocWithGraph } from './gbrain-bridge.mjs';
 import {
   setRuntimeKeys,
   getActiveProviders,
@@ -255,8 +255,7 @@ export function createServer(options = {}) {
 
       if (method === 'GET' && pathname === '/api/brain/doc') {
         const slug = url.searchParams.get('slug') || '';
-        const { docs } = listBrainDocs();
-        const doc = docs.find((d) => d.slug === slug);
+        const doc = await getDocWithGraph(slug);
         if (!doc) return sendJson(res, 404, { error: 'Document not found' });
         return sendJson(res, 200, doc);
       }
