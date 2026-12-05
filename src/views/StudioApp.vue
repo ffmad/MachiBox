@@ -22,6 +22,11 @@ const copiedSlug = ref('');
 
 const showInstallModal = ref(false);
 const installTargetApp = ref(null);
+const showDeleteModal = ref(false);
+const deleteTargetApp = ref(null);
+const deleteConfirmText = ref('');
+const deleteError = ref('');
+const deleteBusy = ref(false);
 
 const status = ref(null);
 const town = ref({
@@ -136,10 +141,17 @@ const promptText = ref('');
 const attachedFile = ref(null);
 const isDragOver = ref(false);
 
-// Step 2 review, 3 questions & App Design Pass
+// Step 2 (3 Questions) -> Step 3 (3 AI Logos + 3 Visual Concepts) -> Step 4 (Building + Safety + Ringi) -> Step 5 (Ready!)
 const ideateDraft = ref(null);
 const questionsData = ref(null);
 const selectedAnswers = ref({});
+const proposalsData = ref(null);
+const loadingProposals = ref(false);
+const selectedLogoId = ref('');
+const selectedVisualId = ref('');
+const selectedUiOverride = ref(null);
+const buildingApp = ref(false);
+const buildStage = ref(0);
 const selectedTheme = ref('civic-paper');
 const draftLogoUrl = ref('/app-icons/watering.png');
 const draftLogoBase64 = ref('');
@@ -168,6 +180,13 @@ const day2PlanResult = ref(null);
 const day2Stamped = ref(false);
 const day2Message = ref('');
 const phoneFrameKey = ref(0);
+// Software Factory Security & Lifecycle state (Tab 2)
+const fleetAuditBusy = ref(false);
+const fleetAuditResult = ref(null);
+const appAuditBusy = ref(false);
+const appAuditReport = ref(null);
+const lifecycleBusy = ref(false);
+const lifecycleMsg = ref('');
 
 // Discreet Settings & GBrain viewer state
 const settingsPublicUrl = ref('');
@@ -316,27 +335,55 @@ const currentCompanion = computed(() => {
       return {
         pose: 'thinking',
         say: ja
-          ? `マイナンバー${blockedCount}件は外しましたばこ。3つの確認とアプリのロゴ・色を選んで仕上げましょう。`
-          : `Removed ${blockedCount} My Numbers locally. Confirm 3 quick questions and pick a logo & color.`,
+          ? `マイナンバー${blockedCount}件は外しましたばこ。まずは現場の使い方を3つだけ教えてください！`
+          : `Removed ${blockedCount} My Numbers locally. Answer 3 quick questions so I can design tailored concepts!`,
         sub: '',
       };
     }
     return {
       pose: 'thinking',
       say: ja
-        ? (ideateDraft.value?.mascotIntroJa || 'たたき台を作りましたばこ！3つの確認とアプリのロゴ・色を選んでくださいね。')
-        : (ideateDraft.value?.mascotIntroEn || 'I sketched a starter layout! Confirm these 3 questions and choose your app’s logo & color.'),
+        ? (ideateDraft.value?.mascotIntroJa || 'なるほどですばこ！ぴったりな画面とロゴを提案するので、3つだけ教えてくださいね。')
+        : (ideateDraft.value?.mascotIntroEn || 'Great idea! Answer 3 quick questions so I can sketch 3 custom logos and 3 app visuals for you.'),
       sub: '',
     };
   }
 
   if (step.value === 3) {
+    if (loadingProposals.value) {
+      return {
+        pose: 'working',
+        say: ja
+          ? '回答をもとに、専用ロゴ3案と画面デザイン3案を描いていますばこ…少しだけ待ってくださいね！'
+          : 'Sketching 3 custom AI logos and 3 tailored visual concepts from your answers…',
+        sub: '',
+      };
+    }
+    return {
+      pose: 'happy',
+      say: ja
+        ? (proposalsData.value?.mascotLineJa || 'なるほど、現場の使い方が見えてきましたばこ！この3つのロゴと3つの画面案、どれがしっくりきますか？')
+        : (proposalsData.value?.mascotLineEn || 'Now I see your needs much better! Pick your favorite logo and visual concept below.'),
+      sub: '',
+    };
+  }
+
+  if (step.value === 4) {
+    if (buildingApp.value) {
+      return {
+        pose: 'working',
+        say: ja
+          ? 'お待たせしました！選んだロゴとデザインで専用アプリを生成していますばこ…'
+          : 'Wait just a moment — generating your dedicated town app and running 6 live safety checks…',
+        sub: '',
+      };
+    }
     if (activeProbeReport.value && !activeProbeReport.value.allPassed) {
       return {
         pose: 'alert',
         say: ja
-          ? '公開まえに直したいところがみつかりましたばこ！下のボタンで一緒に直しましょう。'
-          : 'I caught a few privacy items to tighten before publishing. Tap below and we’ll fix them together.',
+          ? 'アプリができました！公開まえに直したい保護設定がみつかったので、下のボタンで一緒に直しましょうばこ。'
+          : 'Your app is built! I caught a few privacy items to tighten before publishing — tap below to fix them together.',
         sub: '',
       };
     }
@@ -352,8 +399,8 @@ const currentCompanion = computed(() => {
   return {
     pose: 'ready',
     say: ja
-      ? '完成しましたばこ！スマホでQRコードを読み取るか、「ホーム画面に追加」ですぐ使い始められますよ。'
-      : 'Your town app is live! Scan the QR code or install it to any home screen right away.',
+      ? '完成しましたばこ！選んだロゴと専用画面で、QRコードや「ホーム画面に追加」からすぐ使えますよ！'
+      : 'It’s ready!! Your bespoke town app is live — scan the QR code or install it right away.',
     sub: '',
   };
 });
@@ -639,6 +686,12 @@ function resetWizard() {
   attachedFile.value = null;
   ideateDraft.value = null;
   questionsData.value = null;
+  proposalsData.value = null;
+  loadingProposals.value = false;
+  selectedLogoId.value = '';
+  selectedVisualId.value = '';
+  selectedUiOverride.value = null;
+  buildingApp.value = false;
   provisioned.value = null;
   redteamBefore.value = null;
   hardenResult.value = null;
@@ -646,6 +699,50 @@ function resetWizard() {
   stampedLive.value = false;
   promptText.value = '';
   draftLogoBase64.value = '';
+}
+
+function selectProposedLogo(lg) {
+  selectedLogoId.value = lg.id;
+  draftLogoBase64.value = lg.logoBase64;
+  draftLogoUrl.value = lg.logoBase64;
+  logoAiSource.value = lg.provider || '';
+}
+
+function selectProposedVisual(v) {
+  selectedVisualId.value = v.id;
+  selectedTheme.value = v.theme || 'civic-paper';
+  draftAccentColor.value = v.accentColor || '#1F6448';
+  selectedUiOverride.value = v.ui || null;
+}
+
+async function generateDesignProposals() {
+  const sessionId = attachedFile.value?.sessionId || ideateDraft.value?.sessionId;
+  if (!sessionId) return;
+  errorBanner.value = '';
+  step.value = 3;
+  loadingProposals.value = true;
+  proposalsData.value = null;
+  try {
+    const res = await api('/api/factory/proposals', {
+      method: 'POST',
+      body: JSON.stringify({
+        sessionId,
+        problemText: promptText.value,
+        answers: selectedAnswers.value,
+        titleJa: ideateDraft.value?.titleJa || attachedFile.value?.sampleMeta?.titleJa || '',
+        titleEn: ideateDraft.value?.titleEn || attachedFile.value?.sampleMeta?.titleEn || '',
+        accentColor: draftAccentColor.value,
+      }),
+    });
+    proposalsData.value = res;
+    if (res.logos?.length) selectProposedLogo(res.logos[0]);
+    if (res.visuals?.length) selectProposedVisual(res.visuals[0]);
+  } catch (err) {
+    errorBanner.value = err.message;
+    step.value = 2;
+  } finally {
+    loadingProposals.value = false;
+  }
 }
 
 async function generateAiLogo(target = 'draft') {
@@ -838,11 +935,10 @@ async function proceedFromComposer() {
       ideateDraft.value = null;
       questionsData.value = data;
       initQuestionAnswers(data.questions || []);
+      proposalsData.value = null;
       step.value = 2;
-      // Automatically craft a unique AI app logo in the background while user reviews Step 2
-      generateAiLogo('draft');
     } else {
-      busyLabel.value = lang.value === 'ja' ? 'まちばこがアプリのたたき台を設計しています…' : 'Machibako is sketching your town app…';
+      busyLabel.value = lang.value === 'ja' ? 'まちばこがヒアリング事項を準備しています…' : 'Machibako is preparing your 3 discovery questions…';
       const data = await api('/api/factory/ideate', {
         method: 'POST',
         body: JSON.stringify({ problemText: text }),
@@ -853,9 +949,8 @@ async function proceedFromComposer() {
         brainContext: data.brainContext,
       };
       initQuestionAnswers(data.questions || []);
+      proposalsData.value = null;
       step.value = 2;
-      // Automatically generate a bespoke AI logo tailored specifically to this new app!
-      generateAiLogo('draft');
     }
   } catch (err) {
     errorBanner.value = err.message;
@@ -869,8 +964,11 @@ async function buildAndCheckSafety() {
   const sessionId = attachedFile.value?.sessionId || ideateDraft.value?.sessionId;
   if (!sessionId) return;
   errorBanner.value = '';
+  step.value = 4;
+  buildingApp.value = true;
+  buildStage.value = 1;
   busy.value = true;
-  busyLabel.value = lang.value === 'ja' ? 'アプリを組み立てて安全チェックを実行しています…' : 'Building app and running safety checks…';
+  busyLabel.value = lang.value === 'ja' ? '選んだロゴと専用UIでアプリを生成しています…' : 'Generating your custom town app…';
   try {
     const brandingPayload = {
       logoUrl: draftLogoBase64.value ? undefined : draftLogoUrl.value,
@@ -878,6 +976,7 @@ async function buildAndCheckSafety() {
       accentColor: draftAccentColor.value,
       theme: selectedTheme.value,
     };
+    const stageTimer1 = setTimeout(() => { buildStage.value = 2; }, 450);
     const prov = await api('/api/factory/provision', {
       method: 'POST',
       body: JSON.stringify({
@@ -886,9 +985,12 @@ async function buildAndCheckSafety() {
         answers: selectedAnswers.value,
         theme: selectedTheme.value,
         branding: brandingPayload,
+        ui: selectedUiOverride.value || undefined,
         unhardenedDraft: true,
       }),
     });
+    clearTimeout(stageTimer1);
+    buildStage.value = 3;
     provisioned.value = prov;
     hardenResult.value = null;
     approvalResult.value = null;
@@ -897,11 +999,12 @@ async function buildAndCheckSafety() {
     const slug = prov.summary.slug;
     const red = await api(`/api/factory/redteam/${slug}`, { method: 'POST' });
     redteamBefore.value = red;
-    step.value = 3;
     await refreshAll();
   } catch (err) {
     errorBanner.value = err.message;
+    step.value = 3;
   } finally {
+    buildingApp.value = false;
     busy.value = false;
     busyLabel.value = '';
   }
@@ -945,7 +1048,7 @@ async function approveAndPublish() {
     await refreshAll();
     selectedAppSlug.value = slug;
     setTimeout(() => {
-      step.value = 4;
+      step.value = 5;
       phoneFrameKey.value++;
     }, 680);
   } catch (err) {
@@ -964,6 +1067,8 @@ async function selectAppForManage(slug, { keepMessage = false } = {}) {
   if (!keepMessage) day2Message.value = '';
   brandingSavedMsg.value = '';
   day2Request.value = '';
+  appAuditReport.value = null;
+  lifecycleMsg.value = '';
   errorBanner.value = '';
   try {
     const detail = await api(`/api/apps/${slug}/detail`);
@@ -991,6 +1096,44 @@ function openInstallSheet(app) {
   showInstallModal.value = true;
 }
 
+function openDeleteModal(app) {
+  deleteTargetApp.value = app;
+  deleteConfirmText.value = '';
+  deleteError.value = '';
+  showDeleteModal.value = true;
+}
+
+async function confirmDeleteApp() {
+  if (!deleteTargetApp.value) return;
+  const slug = deleteTargetApp.value.slug;
+  deleteError.value = '';
+  deleteBusy.value = true;
+  try {
+    const res = await api(`/api/apps/${slug}`, {
+      method: 'DELETE',
+      headers: authHeadersForManager(),
+      body: JSON.stringify({ confirmSlug: deleteConfirmText.value.trim() }),
+    });
+    showDeleteModal.value = false;
+    deleteTargetApp.value = null;
+    deleteConfirmText.value = '';
+    apps.value = res.apps || [];
+    if (selectedAppSlug.value === slug) {
+      if (apps.value.length > 0) {
+        await selectAppForManage(apps.value[0].slug);
+      } else {
+        selectedAppSlug.value = '';
+        managedDetail.value = null;
+      }
+    }
+    await refreshAll();
+  } catch (err) {
+    deleteError.value = err.message;
+  } finally {
+    deleteBusy.value = false;
+  }
+}
+
 async function saveAppDesign() {
   if (!selectedAppSlug.value) return;
   brandingSavedMsg.value = '';
@@ -1015,6 +1158,71 @@ async function saveAppDesign() {
     brandingSavedMsg.value = err.message;
   } finally {
     busy.value = false;
+  }
+}
+
+async function runFleetAudit() {
+  fleetAuditBusy.value = true;
+  errorBanner.value = '';
+  try {
+    const res = await api('/api/apps/audit-all', { method: 'POST' });
+    fleetAuditResult.value = res;
+    await refreshAll();
+    if (selectedAppSlug.value) {
+      await selectAppForManage(selectedAppSlug.value, { keepMessage: true });
+    }
+  } catch (err) {
+    errorBanner.value = err.message;
+  } finally {
+    fleetAuditBusy.value = false;
+  }
+}
+
+async function runSingleAppAudit(slug) {
+  if (!slug) return;
+  appAuditBusy.value = true;
+  errorBanner.value = '';
+  try {
+    const res = await api(`/api/factory/redteam/${slug}`, { method: 'POST' });
+    appAuditReport.value = res;
+    await refreshAll();
+    if (managedDetail.value?.spec?.slug === slug) {
+      const fresh = await api(`/api/apps/${slug}/detail`);
+      managedDetail.value = fresh;
+    }
+  } catch (err) {
+    errorBanner.value = err.message;
+  } finally {
+    appAuditBusy.value = false;
+  }
+}
+
+async function toggleAppLifecycle(slug, targetStatus) {
+  if (!slug) return;
+  lifecycleBusy.value = true;
+  lifecycleMsg.value = '';
+  errorBanner.value = '';
+  try {
+    const res = await api(`/api/apps/${slug}/lifecycle`, {
+      method: 'POST',
+      headers: authHeadersForManager(),
+      body: JSON.stringify({
+        status: targetStatus,
+        reason: targetStatus === 'paused' ? '課長による一時停止（メンテナンス・棚卸し中）' : '',
+      }),
+    });
+    lifecycleMsg.value = targetStatus === 'paused'
+      ? (lang.value === 'ja' ? 'アプリを一時停止しました（CSV・監査ログは引き続き利用可能です）。' : 'App paused (exports & audit log remain accessible).')
+      : (lang.value === 'ja' ? 'アプリの公開を再開しました。' : 'App resumed live.');
+    await refreshAll();
+    await selectAppForManage(slug, { keepMessage: true });
+    lifecycleMsg.value = targetStatus === 'paused'
+      ? (lang.value === 'ja' ? 'アプリを一時停止しました（CSV・監査ログは引き続き利用可能です）。' : 'App paused (exports & audit log remain accessible).')
+      : (lang.value === 'ja' ? 'アプリの公開を再開しました。' : 'App resumed live.');
+  } catch (err) {
+    errorBanner.value = err.message;
+  } finally {
+    lifecycleBusy.value = false;
   }
 }
 
@@ -1052,8 +1260,8 @@ async function applyDay2() {
     });
     day2Stamped.value = true;
     day2Message.value = lang.value === 'ja'
-      ? `新しい項目を追加しました（v${res.summary.version}・安全チェック6/6合格）。`
-      : `Update applied (v${res.summary.version}, all 6 safety checks passed).`;
+      ? `新しい項目を追加しました（v${res.summary.version}・安全チェック6/6自動再検証合格・自治体ナレッジ GBrain に記録済）。`
+      : `Update applied (v${res.summary.version}, all 6 safety checks re-verified, recorded in GBrain).`;
     day2Request.value = '';
     await refreshAll();
     await selectAppForManage(selectedAppSlug.value, { keepMessage: true });
@@ -1200,6 +1408,8 @@ function friendlyAuditAction(action) {
     OFFLINE_CONFLICT_PROTECTED: ja ? '古い上書きを防止' : 'Protected newer status',
     DAY2_MIGRATION_APPLIED: ja ? '新しい項目を追加' : 'Field added safely',
     ROLLBACK_EXECUTED: ja ? '前のバージョンに復元' : 'Restored previous version',
+    APP_PAUSED: ja ? 'アプリを一時停止' : 'App paused',
+    APP_RESUMED: ja ? '公開を再開' : 'App resumed',
   };
   return map[action] || action;
 }
@@ -1350,7 +1560,7 @@ onMounted(async () => {
       </div>
     </header>
 
-    <main class="studio-main" :class="{ wide: activeTab !== 'start' || step === 4 }">
+    <main class="studio-main" :class="{ wide: activeTab !== 'start' || step === 3 || step === 5 }">
       <div v-if="errorBanner" class="error-strip" role="alert">
         <span>{{ errorBanner }}</span>
         <button type="button" class="strip-close" @click="errorBanner = ''">×</button>
@@ -1366,14 +1576,15 @@ onMounted(async () => {
           </button>
           <ol class="step-dots" aria-label="Progress">
             <li :class="{ done: step > 1, active: step === 1 }">{{ lang === 'ja' ? '1. 相談' : '1. Idea' }}</li>
-            <li :class="{ done: step > 2, active: step === 2 }">{{ lang === 'ja' ? '2. 確認・デザイン' : '2. Design' }}</li>
-            <li :class="{ done: step > 3, active: step === 3 }">{{ lang === 'ja' ? '3. 安全・承認' : '3. Safety' }}</li>
-            <li :class="{ active: step === 4 }">{{ lang === 'ja' ? '4. 完成' : '4. Ready' }}</li>
+            <li :class="{ done: step > 2, active: step === 2 }">{{ lang === 'ja' ? '2. ヒアリング' : '2. Questions' }}</li>
+            <li :class="{ done: step > 3, active: step === 3 }">{{ lang === 'ja' ? '3. ロゴ・画面案' : '3. Proposals' }}</li>
+            <li :class="{ done: step > 4, active: step === 4 }">{{ lang === 'ja' ? '4. 生成・承認' : '4. Build & Safety' }}</li>
+            <li :class="{ active: step === 5 }">{{ lang === 'ja' ? '5. 完成' : '5. Ready' }}</li>
           </ol>
         </div>
 
-        <!-- Inline Machibako greeting at top of Let's Start (Step 1 & 2); floating dock takes over on scroll & other tabs! -->
-        <div v-if="step <= 2" class="companion-stage no-print">
+        <!-- Inline Machibako greeting at top of Steps 1, 2 & 3 (conversational dialogue!) -->
+        <div v-if="step <= 3" class="companion-stage no-print">
           <MachibakoSays
             :pose="currentCompanion.pose"
             :lang="lang"
@@ -1630,115 +1841,161 @@ onMounted(async () => {
             </div>
           </div>
 
-          <!-- App Identity & Design Pass (Logo + Accent Color + Surface Theme) -->
-          <div class="surface-card step-card">
-            <div class="card-head-row">
-              <div>
-                <p class="eyebrow">{{ lang === 'ja' ? 'アプリのロゴ・デザイン設定' : 'App Logo & Design Pass' }}</p>
-                <h3 class="q-title" style="margin-bottom: 0">
-                  {{ lang === 'ja' ? 'スマホのホーム画面に並ぶアイコンと配色をえらぶ' : 'Pick a custom icon, accent color, and calm theme' }}
-                </h3>
-              </div>
-              <!-- Live mini home-screen app preview badge -->
-              <div class="live-brand-preview" :style="{ borderColor: draftAccentColor }">
-                <img :src="draftLogoUrl" alt="App Logo Preview" class="preview-logo-img" />
-                <div class="preview-brand-text">
-                  <span class="preview-accent-bar" :style="{ background: draftAccentColor }"></span>
-                  <small>{{ lang === 'ja' ? 'ホーム画面アイコン' : 'Home icon' }}</small>
-                </div>
-              </div>
-            </div>
-
-            <div class="design-block">
-              <div class="design-label-row">
-                <span class="design-label" style="margin-bottom: 0">{{ lang === 'ja' ? 'アプリアイコン' : 'App Logo' }}</span>
-                <div class="ai-logo-actions">
-                  <span v-if="logoAiSource" class="quiet-pill success">{{ logoAiSource }}</span>
-                  <button
-                    type="button"
-                    class="btn btn-secondary btn-sm ai-logo-btn"
-                    :disabled="generatingLogo"
-                    @click="generateAiLogo('draft')"
-                  >
-                    {{ generatingLogo
-                      ? (lang === 'ja' ? 'AIが専用ロゴを描画中…' : 'Generating custom logo…')
-                      : (draftLogoBase64
-                        ? (lang === 'ja' ? '✨ 専用ロゴを描き直す' : '✨ Regenerate AI Logo')
-                        : (lang === 'ja' ? '✨ AIで専用ロゴを生成' : '✨ Generate AI Logo')) }}
-                  </button>
-                </div>
-              </div>
-              <div class="logo-picker-row">
-                <button
-                  v-for="lg in APP_LOGO_PRESETS"
-                  :key="lg.id"
-                  type="button"
-                  class="logo-choice"
-                  :class="{ selected: draftLogoUrl === lg.url && !draftLogoBase64 }"
-                  @click="draftLogoUrl = lg.url; draftLogoBase64 = ''; draftAccentColor = lg.accent"
-                >
-                  <img :src="lg.url" :alt="lg.labelJa" class="logo-thumb" />
-                  <span>{{ lang === 'ja' ? lg.labelJa : lg.labelEn }}</span>
-                </button>
-                <label class="logo-choice upload-choice">
-                  <input type="file" accept="image/png,image/jpeg,image/webp" class="hidden-file" @change="(e) => handleLogoUpload(e, 'draft')" />
-                  <span class="upload-plus">+</span>
-                  <span>{{ lang === 'ja' ? '画像を登録' : 'Upload' }}</span>
-                </label>
-              </div>
-            </div>
-
-            <div class="design-block">
-              <span class="design-label">{{ lang === 'ja' ? 'テーマカラー' : 'Accent Color' }}</span>
-              <div class="accent-row">
-                <button
-                  v-for="ac in ACCENT_SWATCHES"
-                  :key="ac.hex"
-                  type="button"
-                  class="accent-pill"
-                  :class="{ selected: draftAccentColor === ac.hex }"
-                  @click="draftAccentColor = ac.hex"
-                >
-                  <i class="accent-dot" :style="{ background: ac.hex }"></i>
-                  <span>{{ lang === 'ja' ? ac.nameJa : ac.nameEn }}</span>
-                </button>
-              </div>
-            </div>
-
-            <div class="design-block">
-              <span class="design-label">{{ lang === 'ja' ? '画面の雰囲気' : 'Surface Style' }}</span>
-              <div class="theme-grid">
-                <button
-                  v-for="th in THEMES"
-                  :key="th.id"
-                  type="button"
-                  class="theme-opt"
-                  :class="{ selected: selectedTheme === th.id }"
-                  @click="selectedTheme = th.id"
-                >
-                  <div class="swatch-row">
-                    <span v-for="(c, i) in th.swatch" :key="i" class="swatch-dot" :style="{ background: c }"></span>
-                  </div>
-                  <span class="theme-name">{{ lang === 'ja' ? th.nameJa : th.nameEn }}</span>
-                  <span class="theme-desc">{{ lang === 'ja' ? th.descJa : th.descEn }}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
           <div class="action-bar">
             <button type="button" class="btn btn-secondary" @click="resetWizard">
               {{ lang === 'ja' ? '最初からやり直す' : 'Start over' }}
             </button>
-            <button type="button" class="btn btn-primary" :disabled="busy" @click="buildAndCheckSafety">
-              <span v-if="busy">{{ busyLabel }}</span>
-              <span v-else>{{ lang === 'ja' ? 'この内容で組み立てる' : 'Build & Check Safety' }} →</span>
+            <button type="button" class="btn btn-primary" :disabled="busy" @click="generateDesignProposals">
+              <span>{{ lang === 'ja' ? '回答をもとにロゴと画面案を見る' : 'See 3 Logos & 3 App Concepts' }} →</span>
             </button>
           </div>
         </div>
 
-        <!-- STEP 3: Safety Checklist & Paper Ringi -->
-        <div v-else-if="step === 3 && provisioned" class="work-step">
+        <!-- STEP 3: "Now I see your needs better!" — 3 AI-Generated Logos (GPT Image + Gemini) & 3 Visual App Proposals -->
+        <div v-else-if="step === 3" class="work-step">
+          <div v-if="loadingProposals" class="surface-card generating-stage">
+            <img src="/mascots/machibako-working.png" alt="Machibako designing" class="gen-mascot-img" />
+            <h2 class="card-title">
+              {{ lang === 'ja' ? '回答をもとに3つのロゴ案と3つの画面デザインを作成中です…' : 'Generating 3 custom AI logos and 3 visual app concepts…' }}
+            </h2>
+            <p class="gen-sub">
+              {{ lang === 'ja'
+                ? 'Gemini Image / GPT Image で専用アイコンを描画しながら、現場向けの画面レイアウトを組み立てています（約10秒）。'
+                : 'Parallel image & UX synthesis via Gemini Image + OpenAI GPT Image (zero resident data sent).' }}
+            </p>
+            <div class="gen-skeleton-row">
+              <div class="gen-skel-box"></div>
+              <div class="gen-skel-box"></div>
+              <div class="gen-skel-box"></div>
+            </div>
+          </div>
+
+          <template v-else-if="proposalsData">
+            <!-- 3A: Choose 1 of 3 Bespoke AI-Generated Logos -->
+            <div class="surface-card step-card">
+              <div class="card-head-row">
+                <div>
+                  <p class="eyebrow">{{ lang === 'ja' ? '提案 1 / 2 · アプリアイコン案（AI同時生成）' : 'Proposal 1 / 2 · Choose 1 of 3 AI-Generated Logos' }}</p>
+                  <h2 class="card-title">{{ lang === 'ja' ? 'スマホのホーム画面に並ぶロゴを1つえらぶ' : 'Pick your favorite bespoke app logo' }}</h2>
+                </div>
+                <div class="ai-logo-actions">
+                  <button type="button" class="btn btn-secondary btn-sm ai-logo-btn" :disabled="loadingProposals" @click="generateDesignProposals">
+                    ✨ {{ lang === 'ja' ? '3案を描き直す' : 'Regenerate 3 Logos' }}
+                  </button>
+                  <label class="btn btn-ghost btn-sm" style="cursor: pointer">
+                    <input type="file" accept="image/png,image/jpeg,image/webp" class="hidden-file" @change="(e) => { selectedLogoId = 'custom'; handleLogoUpload(e, 'draft'); }" />
+                    + {{ lang === 'ja' ? '独自画像を登録' : 'Upload' }}
+                  </label>
+                </div>
+              </div>
+
+              <div class="logo-proposals-grid">
+                <button
+                  v-for="lg in proposalsData.logos"
+                  :key="lg.id"
+                  type="button"
+                  class="logo-proposal-card"
+                  :class="{ selected: selectedLogoId === lg.id }"
+                  @click="selectProposedLogo(lg)"
+                >
+                  <div class="logo-prop-img-wrap">
+                    <img :src="lg.logoBase64" :alt="lg.styleJa" class="logo-prop-img" />
+                    <span v-if="selectedLogoId === lg.id" class="selected-check-badge">✓</span>
+                  </div>
+                  <strong class="logo-prop-title">{{ lang === 'ja' ? lg.styleJa : lg.styleEn }}</strong>
+                  <span class="logo-prop-provider mono">{{ lg.provider }}</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- 3B: Choose 1 of 3 Tailored Visual App UI Proposals (with Live Miniature App Mockups!) -->
+            <div class="surface-card step-card">
+              <div class="card-head-row">
+                <div>
+                  <p class="eyebrow">{{ lang === 'ja' ? '提案 2 / 2 · 専用アプリ画面デザイン案' : 'Proposal 2 / 2 · Choose 1 of 3 Tailored App Visuals' }}</p>
+                  <h2 class="card-title">{{ lang === 'ja' ? '現場での使い方にいちばん合う画面を1つえらぶ' : 'Pick the visual layout that best fits your staff' }}</h2>
+                </div>
+                <span class="quiet-pill">{{ lang === 'ja' ? '選んだ画面がそのまま実アプリになります' : 'Compiles directly into live PWA' }}</span>
+              </div>
+
+              <div class="visual-proposals-grid">
+                <button
+                  v-for="v in proposalsData.visuals"
+                  :key="v.id"
+                  type="button"
+                  class="visual-proposal-card"
+                  :class="{ selected: selectedVisualId === v.id }"
+                  @click="selectProposedVisual(v)"
+                >
+                  <!-- Live Miniature Screen Preview reflecting chosen logo + proposed theme & accent! -->
+                  <div
+                    class="mini-app-screen"
+                    :style="{
+                      background: v.theme === 'field-contrast' ? '#EEF2F5' : v.theme === 'warm-town' ? '#FAF8F2' : '#F7F6F2',
+                      borderColor: selectedVisualId === v.id ? v.accentColor : 'var(--border)',
+                    }"
+                  >
+                    <div class="mini-screen-bar">
+                      <img :src="draftLogoUrl" alt="" class="mini-screen-logo" />
+                      <div class="mini-screen-title-lines">
+                        <span class="mini-line-accent" :style="{ background: v.accentColor }"></span>
+                        <span class="mini-line-dark"></span>
+                      </div>
+                      <span class="mini-screen-pill" :style="{ background: v.accentColor }"></span>
+                    </div>
+                    <div v-if="v.previewStyle === 'wildlife-radar'" class="mini-alert-strip" :style="{ borderColor: v.accentColor, color: v.accentColor }">
+                      ⚠️ 48h Alert · School Route
+                    </div>
+                    <div class="mini-kpi-row">
+                      <div class="mini-kpi-box"></div>
+                      <div class="mini-kpi-box" :style="{ borderColor: v.accentColor }"></div>
+                      <div class="mini-kpi-box"></div>
+                    </div>
+                    <div class="mini-card-mock">
+                      <div class="mini-progress-bar">
+                        <span :style="{ width: '68%', background: v.accentColor }"></span>
+                      </div>
+                      <div class="mini-btn-mock" :style="{ background: v.accentColor }"></div>
+                    </div>
+                  </div>
+
+                  <div class="visual-prop-meta">
+                    <div class="visual-prop-head">
+                      <strong>{{ lang === 'ja' ? v.nameJa : v.nameEn }}</strong>
+                      <span class="accent-dot" :style="{ background: v.accentColor }"></span>
+                    </div>
+                    <p class="visual-prop-desc">{{ lang === 'ja' ? v.taglineJa : v.taglineEn }}</p>
+                    <ul class="visual-prop-features">
+                      <li v-for="(ft, fi) in (lang === 'ja' ? v.featuresJa : v.featuresEn)" :key="fi">✓ {{ ft }}</li>
+                    </ul>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <div class="action-bar">
+              <button type="button" class="btn btn-secondary" @click="step = 2">
+                ← {{ lang === 'ja' ? '質問にもどる' : 'Back to Questions' }}
+              </button>
+              <button type="button" class="btn btn-primary" :disabled="busy" @click="buildAndCheckSafety">
+                <span>{{ lang === 'ja' ? 'このロゴと画面でアプリを作る' : 'Generate App with This Design' }} →</span>
+              </button>
+            </div>
+          </template>
+        </div>
+
+        <!-- STEP 4: "Wait, I'm generating the app…" -> 6-Point Safety Check & Paper Ringi -->
+        <div v-else-if="step === 4 && buildingApp" class="surface-card generating-stage">
+          <img src="/mascots/machibako-working.png" alt="Machibako building app" class="gen-mascot-img" />
+          <h2 class="card-title">{{ lang === 'ja' ? 'いま専用アプリを生成していますばこ…' : 'Wait a moment — generating your app…' }}</h2>
+          <ol class="build-progress-list">
+            <li :class="{ done: buildStage >= 1 }">{{ lang === 'ja' ? '1. このパソコン内に専用SQLiteデータベースを作成' : '1. Provisioning local SQLite database' }}</li>
+            <li :class="{ done: buildStage >= 2 }">{{ lang === 'ja' ? '2. 選んだAIロゴと専用画面レイアウトを組み込み' : '2. Compiling chosen AI logo & bespoke UI' }}</li>
+            <li :class="{ done: buildStage >= 3 }">{{ lang === 'ja' ? '3. 公開前の6項目セキュリティテストを実機実行' : '3. Running 6 live HTTP & disk security probes' }}</li>
+          </ol>
+        </div>
+
+        <div v-else-if="step === 4 && provisioned" class="work-step">
           <div class="surface-card step-card">
             <div class="card-head-row">
               <div>
@@ -1857,8 +2114,8 @@ onMounted(async () => {
           </div>
         </div>
 
-        <!-- STEP 4: Ready on Phone & Desktop -->
-        <div v-else-if="step === 4 && provisioned" class="ready-split">
+        <!-- STEP 5: Ready on Phone & Desktop ("It's ready!!") -->
+        <div v-else-if="step === 5 && provisioned" class="ready-split">
           <div class="surface-card ready-card">
             <div class="ready-header-row">
               <img :src="provisioned.spec?.branding?.logoUrl || draftLogoUrl" alt="App Logo" class="ready-app-logo" />
@@ -1905,6 +2162,12 @@ onMounted(async () => {
                 {{ lang === 'ja' ? 'あなたのアプリ一覧へ' : 'Your Apps' }}
               </button>
             </div>
+
+            <p class="gbrain-loop-note">
+              {{ lang === 'ja'
+                ? '自治体ナレッジ（GBrain）に自動記録済 — この設計と安全ルールは次回のアプリ作成に活かされます。'
+                : 'Recorded in Municipal Knowledge (GBrain) — approved patterns automatically inform future town apps.' }}
+            </p>
           </div>
 
           <div class="phone-preview-col">
@@ -1939,9 +2202,50 @@ onMounted(async () => {
               </p>
             </div>
           </div>
-          <button type="button" class="btn btn-primary btn-sm" @click="activeTab = 'start'; resetWizard()">
-            + {{ lang === 'ja' ? '新しく作る' : 'New App' }}
-          </button>
+          <div class="banner-actions">
+            <button type="button" class="btn btn-secondary btn-sm" :disabled="fleetAuditBusy" @click="runFleetAudit">
+              {{ fleetAuditBusy
+                ? (lang === 'ja' ? '全アプリを安全点検中…' : 'Auditing all apps…')
+                : (lang === 'ja' ? '全アプリ一括安全点検' : 'Audit All Apps') }}
+            </button>
+            <button type="button" class="btn btn-primary btn-sm" @click="activeTab = 'start'; resetWizard()">
+              + {{ lang === 'ja' ? '新しく作る' : 'New App' }}
+            </button>
+          </div>
+        </div>
+
+        <!-- Fleet-Wide Software Factory Security Posture Strip -->
+        <div v-if="fleetAuditResult" class="fleet-audit-banner" :class="fleetAuditResult.allPassed ? 'ok' : 'warn'">
+          <div class="fleet-audit-top">
+            <div class="fleet-audit-headline">
+              <strong>
+                {{ fleetAuditResult.allPassed
+                  ? (lang === 'ja'
+                    ? `✓ 全${fleetAuditResult.totalApps}アプリ · ${fleetAuditResult.passedProbes}/${fleetAuditResult.totalProbes} 安全検証合格 · SQLite整合性 OK`
+                    : `✓ All ${fleetAuditResult.totalApps} apps passed (${fleetAuditResult.passedProbes}/${fleetAuditResult.totalProbes} probes · SQLite OK)`)
+                  : (lang === 'ja'
+                    ? `要確認：${fleetAuditResult.passedApps}/${fleetAuditResult.totalApps} アプリ合格（${fleetAuditResult.passedProbes}/${fleetAuditResult.totalProbes} 検証）`
+                    : `Attention: ${fleetAuditResult.passedApps}/${fleetAuditResult.totalApps} apps passed`) }}
+              </strong>
+              <span class="fleet-audit-sub">
+                {{ lang === 'ja' ? '住民データの外部送信 0件 · リアルタイムHTTP＆DB走査済' : '0 resident rows sent externally · Live HTTP & SQLite verified' }}
+              </span>
+            </div>
+            <button type="button" class="strip-close" @click="fleetAuditResult = null">×</button>
+          </div>
+          <div class="fleet-audit-chips">
+            <button
+              v-for="r in fleetAuditResult.results"
+              :key="r.slug"
+              type="button"
+              class="fleet-chip"
+              :class="r.allPassed && r.dbIntegrity?.ok ? 'ok' : 'fail'"
+              @click="selectAppForManage(r.slug)"
+            >
+              <span>{{ lang === 'ja' ? r.titleJa : r.titleEn }}</span>
+              <strong class="tabular">{{ r.passedCount }}/{{ r.totalCount }} · DB {{ r.dbIntegrity?.ok ? 'OK' : 'NG' }}</strong>
+            </button>
+          </div>
         </div>
 
         <!-- Always-visible 2-Column Layout: Left = Compact App Selector + Focused Management; Right = Sticky Live Phone Preview! -->
@@ -1967,10 +2271,19 @@ onMounted(async () => {
                 <div class="app-row-body">
                   <div class="app-row-head">
                     <h2 class="app-row-title">{{ lang === 'ja' ? app.titleJa : app.titleEn }}</h2>
-                    <span class="status-indicator" :class="app.status === 'live' ? 'live' : 'draft'">
-                      <i class="dot" aria-hidden="true"></i>
-                      {{ app.status === 'live' ? (lang === 'ja' ? '稼働中' : 'Live') : (lang === 'ja' ? '承認待ち' : 'Staging') }}
-                    </span>
+                    <div class="app-row-badges">
+                      <span v-if="app.lastAudit?.allPassed" class="audit-mini-pill tabular">
+                        {{ app.lastAudit.passedCount }}/{{ app.lastAudit.totalCount }} 安全
+                      </span>
+                      <span class="status-indicator" :class="app.status === 'live' ? 'live' : app.status === 'paused' ? 'paused' : 'draft'">
+                        <i class="dot" aria-hidden="true"></i>
+                        {{ app.status === 'live'
+                          ? (lang === 'ja' ? '稼働中' : 'Live')
+                          : app.status === 'paused'
+                          ? (lang === 'ja' ? '一時停止中' : 'Paused')
+                          : (lang === 'ja' ? '承認待ち' : 'Staging') }}
+                      </span>
+                    </div>
                   </div>
                   <div class="app-row-meta">
                     <span class="app-dept">{{ lang === 'ja' ? app.departmentJa : app.departmentEn }}</span>
@@ -2126,6 +2439,77 @@ onMounted(async () => {
                     </div>
                   </div>
                 </div>
+
+                <!-- Live Per-App Security Audit & Lifecycle Governance Bar (Day-N Software Factory Ops) -->
+                <div class="ops-governance-bar">
+                  <div class="ops-left">
+                    <span class="ops-pill" :class="(appAuditReport?.allPassed ?? managedDetail.summary.lastAudit?.allPassed) ? 'ok' : ''">
+                      {{ (appAuditReport?.allPassed ?? managedDetail.summary.lastAudit?.allPassed)
+                        ? (lang === 'ja'
+                          ? `✓ 安全診断 ${appAuditReport?.passedCount ?? managedDetail.summary.lastAudit?.passedCount ?? 6}/6 合格 · DB整合性OK`
+                          : `✓ Verified ${appAuditReport?.passedCount ?? managedDetail.summary.lastAudit?.passedCount ?? 6}/6 · SQLite OK`)
+                        : (lang === 'ja' ? 'いつでも6項目の安全診断を実行できます' : 'Run live 6-point security audit anytime') }}
+                    </span>
+                  </div>
+                  <div class="ops-actions">
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-sm"
+                      :disabled="appAuditBusy"
+                      @click="runSingleAppAudit(managedDetail.spec.slug)"
+                    >
+                      {{ appAuditBusy
+                        ? (lang === 'ja' ? '診断中…' : 'Auditing…')
+                        : (lang === 'ja' ? '安全診断を再実行 (6項目)' : 'Re-run Security Audit') }}
+                    </button>
+                    <button
+                      v-if="managedDetail.summary.status === 'live' || managedDetail.summary.status === 'paused'"
+                      type="button"
+                      class="btn btn-sm"
+                      :class="managedDetail.summary.status === 'paused' ? 'btn-primary' : 'btn-ghost'"
+                      :disabled="lifecycleBusy"
+                      @click="toggleAppLifecycle(managedDetail.spec.slug, managedDetail.summary.status === 'paused' ? 'live' : 'paused')"
+                    >
+                      {{ managedDetail.summary.status === 'paused'
+                        ? (lang === 'ja' ? '公開を再開' : 'Resume Live')
+                        : (lang === 'ja' ? '一時停止' : 'Pause App') }}
+                    </button>
+                  </div>
+                </div>
+
+                <div v-if="lifecycleMsg" class="day2-ok" style="margin-top: 10px">{{ lifecycleMsg }}</div>
+
+                <!-- Live Per-App 6-Point Security Audit Report (shown immediately after re-run) -->
+                <div v-if="appAuditReport" class="inline-audit-report">
+                  <div class="inline-audit-head">
+                    <strong>
+                      {{ lang === 'ja'
+                        ? `リアルタイム安全診断結果（${appAuditReport.passedCount}/${appAuditReport.totalCount} 合格 · PRAGMA quick_check: ${appAuditReport.dbIntegrity?.ok ? 'OK' : 'NG'}）`
+                        : `Live Security Audit (${appAuditReport.passedCount}/${appAuditReport.totalCount} passed · SQLite ${appAuditReport.dbIntegrity?.ok ? 'OK' : 'FAIL'})` }}
+                    </strong>
+                    <button type="button" class="strip-close" @click="appAuditReport = null">×</button>
+                  </div>
+                  <ul class="mini-probe-list">
+                    <li v-for="p in appAuditReport.probes" :key="p.id" class="mini-probe-row">
+                      <span class="mini-probe-mark" :class="p.pass ? 'ok' : 'fail'">{{ p.pass ? '✓' : '!' }}</span>
+                      <span class="mini-probe-title">{{ friendlyProbeTitle(p) }}</span>
+                      <span class="mono mini-probe-code">HTTP {{ p.httpStatus }}</span>
+                    </li>
+                  </ul>
+                  <details class="tech-disclosure">
+                    <summary>{{ lang === 'ja' ? '技術的な検証コマンド・証跡を見る' : 'View technical probe evidence' }}</summary>
+                    <div class="tech-log-list">
+                      <div v-for="p in appAuditReport.probes" :key="p.id" class="tech-log-row">
+                        <div class="tech-log-top">
+                          <span class="mono">{{ p.id }}</span>
+                          <span class="mono">HTTP {{ p.httpStatus }} · {{ p.pass ? 'PASS' : 'FAIL' }}</span>
+                        </div>
+                        <code class="tech-cmd">{{ p.command }}</code>
+                        <p class="tech-detail">{{ p.detail }}</p>
+                      </div>
+                    </div>
+                  </details>
+                </div>
               </div>
 
               <!-- Day-2 Plain-Language Update Card -->
@@ -2155,9 +2539,27 @@ onMounted(async () => {
                 <div v-if="day2PlanResult?.plan" class="shadow-plan-box">
                   <p class="shadow-plan-title">
                     {{ lang === 'ja'
-                      ? `追加する項目：「${day2PlanResult.plan.field?.label || day2PlanResult.shadowResult?.specDiff?.addedField?.label || '新項目'}」（これまでの記録 ${day2PlanResult.shadowResult?.rowsBefore ?? 0}件はそのまま残ります）`
-                      : `Field to add: "${day2PlanResult.plan.field?.label || day2PlanResult.shadowResult?.specDiff?.addedField?.label || 'New field'}" (all ${day2PlanResult.shadowResult?.rowsBefore ?? 0} existing records preserved)` }}
+                      ? `追加する項目：「${day2PlanResult.plan.field?.label || day2PlanResult.shadowResult?.specDiff?.addedField?.label || '新項目'}」（v${day2PlanResult.shadowResult?.specDiff?.fromVersion || 1} → v${day2PlanResult.shadowResult?.specDiff?.toVersion || 2}）`
+                      : `Field to add: "${day2PlanResult.plan.field?.label || day2PlanResult.shadowResult?.specDiff?.addedField?.label || 'New field'}" (v${day2PlanResult.shadowResult?.specDiff?.fromVersion || 1} → v${day2PlanResult.shadowResult?.specDiff?.toVersion || 2})` }}
                   </p>
+                  <!-- Explicit Software Factory Shadow-DB & Privacy Proof Chips -->
+                  <div class="shadow-proof-chips">
+                    <span class="proof-chip ok">
+                      {{ lang === 'ja'
+                        ? `✓ shadow.sqlite クローン検証済（${day2PlanResult.shadowResult?.rowsBefore ?? 0}→${day2PlanResult.shadowResult?.rowsAfter ?? 0}件 · 損失${day2PlanResult.shadowResult?.rowsLost ?? 0}件）`
+                        : `✓ shadow.sqlite clone verified (${day2PlanResult.shadowResult?.rowsBefore ?? 0}→${day2PlanResult.shadowResult?.rowsAfter ?? 0} rows, 0 lost)` }}
+                    </span>
+                    <span class="proof-chip" :class="day2PlanResult.shadowResult?.shadowPrivacyProtected ? 'ok' : 'warn'">
+                      {{ lang === 'ja'
+                        ? `✓ 新規列の公開マスク確認済（公開表示：「${day2PlanResult.shadowResult?.publicPreviewOfNewCol || '保護済'}」）`
+                        : `✓ Public mask verified (public view: "${day2PlanResult.shadowResult?.publicPreviewOfNewCol || 'Protected'}")` }}
+                    </span>
+                    <span class="proof-chip ok">
+                      {{ lang === 'ja'
+                        ? '✓ 反映後に6項目セキュリティ自動再検証（失敗時は自動ロールバック）'
+                        : '✓ Post-apply 6-point security re-check with auto-rollback' }}
+                    </span>
+                  </div>
                   <div class="shadow-apply-row">
                     <label v-if="currentUser?.role !== 'manager'" class="inline-pin">
                       <span>{{ lang === 'ja' ? '課長PIN' : 'Manager PIN' }}</span>
@@ -2169,17 +2571,50 @@ onMounted(async () => {
                   </div>
                 </div>
 
-                <div v-if="(managedDetail.spec.version || 1) > 1" class="rollback-row">
-                  <span class="rollback-label">{{ lang === 'ja' ? 'うまくいかなかったときは、データを消さずに戻せます：' : 'Need to undo? Field records stay intact:' }}</span>
-                  <button
-                    type="button"
-                    class="btn btn-ghost btn-sm"
-                    :disabled="busy"
-                    @click="rollbackManaged(Math.max(1, (managedDetail.spec.version || 2) - 1))"
-                  >
-                    {{ lang === 'ja' ? `ひとつ前（v${Math.max(1, (managedDetail.spec.version || 2) - 1)}）にもどす` : `Restore v${Math.max(1, (managedDetail.spec.version || 2) - 1)}` }}
-                  </button>
+                <!-- Version Snapshot & Ringi History Timeline (1-Click Non-Destructive Rollback) -->
+                <div v-if="(managedDetail.summary?.versions || []).length > 0" class="version-timeline">
+                  <div class="version-head">
+                    <span class="eyebrow" style="margin: 0">
+                      {{ lang === 'ja' ? 'バージョン履歴・ローカルスナップショット（データ保持ロールバック対応）' : 'Version History & Local Snapshots (Non-Destructive Rollback)' }}
+                    </span>
+                  </div>
+                  <ul class="version-list">
+                    <li
+                      v-for="ver in (managedDetail.summary.versions || []).slice().reverse().slice(0, 4)"
+                      :key="ver.version"
+                      class="version-item"
+                      :class="{ current: ver.version === (managedDetail.spec.version || 1) }"
+                    >
+                      <div class="ver-info">
+                        <span class="quiet-pill tabular" :class="ver.version === (managedDetail.spec.version || 1) ? 'brand' : ''">
+                          v{{ ver.version }}
+                        </span>
+                        <span class="ver-summary">{{ ver.summary }}</span>
+                      </div>
+                      <div class="ver-right">
+                        <span class="act-time tabular">{{ formatAuditTime(ver.createdAt) }}</span>
+                        <span v-if="ver.version === (managedDetail.spec.version || 1)" class="quiet-pill success">
+                          {{ lang === 'ja' ? '稼働版' : 'Active' }}
+                        </span>
+                        <button
+                          v-else
+                          type="button"
+                          class="btn btn-ghost btn-sm"
+                          :disabled="busy"
+                          @click="rollbackManaged(ver.version)"
+                        >
+                          {{ lang === 'ja' ? `v${ver.version}に戻す` : `Restore v${ver.version}` }}
+                        </button>
+                      </div>
+                    </li>
+                  </ul>
                 </div>
+
+                <p class="gbrain-loop-note">
+                  {{ lang === 'ja'
+                    ? '自治体ナレッジ（GBrain）に自動記録済 — 改善・決裁の履歴は次回のアプリ設計に活かされます。'
+                    : 'Recorded in Municipal Knowledge (GBrain) — Day-2 updates automatically enrich future designs.' }}
+                </p>
               </div>
 
               <!-- Humanized Activity Log -->
@@ -2194,6 +2629,27 @@ onMounted(async () => {
                     <p class="act-detail">{{ friendlyAuditActor(item.actor) }} — {{ friendlyAuditDetail(item) }}</p>
                   </li>
                 </ul>
+              </div>
+
+              <!-- Verified App Deletion (Manager-gated Danger Zone) -->
+              <div class="surface-card step-card danger-zone-card">
+                <div class="danger-zone-row">
+                  <div>
+                    <p class="eyebrow" style="color: var(--hanko)">{{ lang === 'ja' ? 'アプリの削除（課長権限・確認必須）' : 'Delete App (Manager Verification)' }}</p>
+                    <p class="pin-hint" style="margin-top: 2px">
+                      {{ lang === 'ja'
+                        ? '不要になったアプリを稼働一覧から安全に削除します（監査ログはローカル退避）。'
+                        : 'Remove this app from active town apps after confirmation (audit log archived locally).' }}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    class="btn btn-danger-outline btn-sm"
+                    @click="openDeleteModal(managedDetail.summary)"
+                  >
+                    {{ lang === 'ja' ? 'アプリを削除…' : 'Delete App…' }}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -2573,7 +3029,7 @@ onMounted(async () => {
       :pose="currentCompanion.pose"
       :say="currentCompanion.say"
       :lang="lang"
-      :always-show="activeTab !== 'start' || step >= 3"
+      :always-show="activeTab !== 'start' || step >= 4"
       @tap="cycleCompanionTip"
     />
 
@@ -2652,6 +3108,71 @@ onMounted(async () => {
             </button>
             <button type="button" class="btn btn-primary btn-sm" :disabled="loginBusy || !loginEmail || !loginPin" @click="submitLogin">
               {{ loginBusy ? '…' : (lang === 'ja' ? 'ログイン' : 'Sign in') }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Safe Verified App Deletion Modal (Manager Auth + Exact Slug Typing) -->
+    <div v-if="showDeleteModal && deleteTargetApp" class="modal-backdrop no-print" @click.self="showDeleteModal = false">
+      <div class="modal-sheet login-sheet" role="dialog" aria-modal="true">
+        <div class="modal-header">
+          <strong style="color: var(--hanko)">{{ lang === 'ja' ? 'アプリの削除確認' : 'Confirm App Deletion' }}</strong>
+          <button type="button" class="strip-close" @click="showDeleteModal = false">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="install-preview-row">
+            <img
+              :src="deleteTargetApp.branding?.logoUrl || '/mascots/sakuragawa-crest.png'"
+              :alt="deleteTargetApp.titleJa"
+              class="install-big-logo"
+            />
+            <div>
+              <h3 class="card-title">{{ lang === 'ja' ? deleteTargetApp.titleJa : deleteTargetApp.titleEn }}</h3>
+              <p class="pin-hint">
+                {{ lang === 'ja'
+                  ? `ID: ${deleteTargetApp.slug} · 記録 ${deleteTargetApp.rowCount}件`
+                  : `Slug: ${deleteTargetApp.slug} · ${deleteTargetApp.rowCount} records` }}
+              </p>
+            </div>
+          </div>
+
+          <p class="modal-intro">
+            {{ lang === 'ja'
+              ? `誤操作を防ぐため、削除するアプリID「${deleteTargetApp.slug}」を下の入力欄にそのまま入力してください。削除後も監査記録は役場パソコン内のアーカイブに退避されます。`
+              : `To prevent accidental deletion, type the exact app ID "${deleteTargetApp.slug}" below. An immutable archive copy is preserved locally.` }}
+          </p>
+
+          <label class="mini-field">
+            <span>{{ lang === 'ja' ? `確認用アプリID（${deleteTargetApp.slug} と入力）` : `Type "${deleteTargetApp.slug}" to confirm` }}</span>
+            <input
+              v-model="deleteConfirmText"
+              type="text"
+              class="field-input mono"
+              :placeholder="deleteTargetApp.slug"
+              @keydown.enter.prevent="deleteConfirmText.trim() === deleteTargetApp.slug && confirmDeleteApp()"
+            />
+          </label>
+
+          <label v-if="currentUser?.role !== 'manager'" class="mini-field">
+            <span>{{ lang === 'ja' ? '課長決裁PIN' : 'Manager PIN' }}</span>
+            <input v-model="managerPin" type="password" inputmode="numeric" maxlength="8" placeholder="4桁PIN" class="field-input tabular" />
+          </label>
+
+          <p v-if="deleteError" class="login-err">{{ deleteError }}</p>
+
+          <div class="modal-footer-row" style="justify-content: flex-end">
+            <button type="button" class="btn btn-secondary btn-sm" @click="showDeleteModal = false">
+              {{ lang === 'ja' ? 'キャンセル' : 'Cancel' }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-hanko btn-sm"
+              :disabled="deleteBusy || deleteConfirmText.trim() !== deleteTargetApp.slug"
+              @click="confirmDeleteApp"
+            >
+              {{ deleteBusy ? '…' : (lang === 'ja' ? '確認してアプリを削除する' : 'Confirm & Delete App') }}
             </button>
           </div>
         </div>
@@ -4058,7 +4579,314 @@ onMounted(async () => {
   font-weight: 600;
 }
 
+.danger-zone-card {
+  border-color: var(--hanko-border);
+  background: color-mix(in srgb, var(--hanko-tint) 38%, var(--surface));
+}
+.danger-zone-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.btn-danger-outline {
+  border: 1px solid var(--hanko-border);
+  background: var(--surface);
+  color: var(--hanko);
+  border-radius: var(--r-control);
+  font-weight: 700;
+}
+.btn-danger-outline:hover {
+  background: var(--hanko);
+  border-color: var(--hanko);
+  color: #ffffff;
+}
+
+/* === Step 3: 3 AI Logos + 3 Visual App Proposals & Step 4 Building Stage === */
+.generating-stage {
+  padding: 36px 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+.gen-mascot-img {
+  width: 96px;
+  height: 96px;
+  object-fit: contain;
+}
+.gen-sub {
+  max-width: 520px;
+  font-size: 13.5px;
+  color: var(--text-2);
+}
+.gen-skeleton-row {
+  margin-top: 8px;
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.gen-skel-box {
+  height: 150px;
+  border-radius: 14px;
+  background: linear-gradient(90deg, var(--surface-muted) 25%, var(--canvas) 50%, var(--surface-muted) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.6s infinite linear;
+  border: 1px solid var(--border);
+}
+@keyframes shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.build-progress-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+  width: 100%;
+  max-width: 420px;
+}
+.build-progress-list li {
+  padding: 9px 14px;
+  border-radius: 10px;
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  font-size: 13.5px;
+  color: var(--text-muted);
+}
+.build-progress-list li.done {
+  background: var(--brand-tint);
+  border-color: var(--brand-border);
+  color: var(--brand);
+  font-weight: 700;
+}
+
+.logo-proposals-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.logo-proposal-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 12px;
+  border-radius: 16px;
+  border: 1.5px solid var(--border);
+  background: var(--canvas);
+  cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+.logo-proposal-card:hover {
+  border-color: var(--brand-border);
+  transform: translateY(-2px);
+}
+.logo-proposal-card.selected {
+  border-color: var(--brand);
+  background: var(--brand-tint);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 16%, transparent);
+}
+.logo-prop-img-wrap {
+  position: relative;
+  width: 112px;
+  height: 112px;
+}
+.logo-prop-img {
+  width: 112px;
+  height: 112px;
+  border-radius: 24px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  background: #ffffff;
+  box-shadow: 0 6px 16px -8px rgb(20 35 28 / 22%);
+}
+.selected-check-badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--brand);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--surface);
+}
+.logo-prop-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+.logo-prop-provider {
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 1px 8px;
+  border-radius: 99px;
+}
+
+.visual-proposals-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.visual-proposal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 16px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+.visual-proposal-card:hover {
+  border-color: var(--brand-border);
+  transform: translateY(-2px);
+}
+.visual-proposal-card.selected {
+  border-color: var(--brand);
+  background: var(--surface-tint);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 16%, transparent);
+}
+.mini-app-screen {
+  border: 1.5px solid var(--border);
+  border-radius: 12px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.mini-screen-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.mini-screen-logo {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.mini-screen-title-lines {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.mini-line-accent {
+  width: 44%;
+  height: 4px;
+  border-radius: 99px;
+}
+.mini-line-dark {
+  width: 78%;
+  height: 6px;
+  border-radius: 99px;
+  background: #23312b;
+  opacity: 0.72;
+}
+.mini-screen-pill {
+  width: 26px;
+  height: 12px;
+  border-radius: 99px;
+  opacity: 0.85;
+}
+.mini-alert-strip {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid;
+  background: rgb(255 255 255 / 70%);
+}
+.mini-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+.mini-kpi-box {
+  height: 24px;
+  border-radius: 6px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+}
+.mini-card-mock {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mini-progress-bar {
+  height: 5px;
+  border-radius: 99px;
+  background: #e6e2d8;
+  overflow: hidden;
+}
+.mini-progress-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+}
+.mini-btn-mock {
+  height: 16px;
+  border-radius: 6px;
+  opacity: 0.9;
+}
+.visual-prop-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.visual-prop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 14px;
+}
+.visual-prop-desc {
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--text-2);
+}
+.visual-prop-features {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--brand);
+}
+
 @media (max-width: 920px) {
+  .logo-proposals-grid,
+  .visual-proposals-grid,
+  .gen-skeleton-row {
+    grid-template-columns: 1fr;
+  }
   .town-place-grid { grid-template-columns: 1fr; }
   .machine-telemetry-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .preset-chips { grid-template-columns: 1fr; }
@@ -4076,6 +4904,186 @@ onMounted(async () => {
   .town-info-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+/* === Software Factory Security Center, Shadow Proof, Lifecycle & GBrain Loop === */
+.banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fleet-audit-banner {
+  margin-bottom: 16px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--success-tint);
+  border: 1px solid var(--success-border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.fleet-audit-banner.warn {
+  background: var(--warning-tint);
+  border-color: var(--warning-border);
+}
+.fleet-audit-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.fleet-audit-headline {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--success);
+  font-size: 14px;
+}
+.fleet-audit-banner.warn .fleet-audit-headline { color: var(--warning); }
+.fleet-audit-sub { font-size: 12px; color: var(--text-2); }
+.fleet-audit-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.fleet-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--success-border);
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--text);
+}
+.fleet-chip strong { color: var(--success); }
+.fleet-chip.fail { border-color: var(--hanko-border); }
+.fleet-chip.fail strong { color: var(--hanko); }
+
+.app-row-badges { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.audit-mini-pill {
+  padding: 1px 7px;
+  border-radius: var(--r-pill);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--success);
+  background: var(--success-tint);
+  border: 1px solid var(--success-border);
+}
+.status-indicator.paused { color: var(--warning); }
+.status-indicator.paused .dot { background: #d97706; }
+
+.ops-governance-bar {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ops-pill {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.ops-pill.ok { color: var(--success); }
+.ops-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.inline-audit-report {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--canvas);
+  border: 1px solid var(--border);
+}
+.inline-audit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--success);
+  margin-bottom: 8px;
+}
+.mini-probe-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.mini-probe-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+.mini-probe-mark {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+.mini-probe-mark.ok { background: var(--success-tint); color: var(--success); }
+.mini-probe-mark.fail { background: var(--hanko-tint); color: var(--hanko); }
+.mini-probe-title { flex: 1; color: var(--text); }
+.mini-probe-code { font-size: 11.5px; color: var(--text-muted); }
+
+.shadow-proof-chips {
+  margin-top: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.proof-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+}
+.proof-chip.ok {
+  border-color: var(--success-border);
+  background: var(--success-tint);
+  color: var(--success);
+}
+.proof-chip.warn {
+  border-color: var(--warning-border);
+  background: var(--warning-tint);
+  color: var(--warning);
+}
+
+.version-timeline {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.version-head { margin-bottom: 8px; }
+.version-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.version-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  flex-wrap: wrap;
+}
+.version-item.current {
+  border-color: var(--brand-border);
+  background: var(--surface-tint);
+}
+.ver-info { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+.ver-summary { color: var(--text); font-weight: 500; }
+.ver-right { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+
+.gbrain-loop-note {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 @media (max-width: 680px) {

@@ -210,6 +210,17 @@ try {
   assert.equal(ideaRes.data.questions.length, 3, 'Ideate must return 3 plain questions');
   assert.ok(ideaRes.data.previewRows.length >= 4, 'Ideate must synthesize starter rows');
 
+  // Verify conversational Step 2 -> Step 3 proposals endpoint (3 logos + 3 visual concepts!)
+  const designProps = await post('/api/factory/proposals', {
+    sessionId: ideaRes.data.sessionId,
+    problemText: "I need something to water my city's plants",
+    answers: { safety: ['mask_pii', 'local_only', 'ringi_gate'] },
+  });
+  assert.equal(designProps.status, 200);
+  assert.equal(designProps.data.logos?.length, 3, 'Proposals must return 3 bespoke logo concepts');
+  assert.equal(designProps.data.visuals?.length, 3, 'Proposals must return 3 distinct visual app concepts');
+  assert.ok(designProps.data.logos.every((l) => /^data:image\//.test(l.logoBase64)), 'All 3 logos must be valid base64 images');
+
   const plantProv = await post('/api/factory/provision', {
     sessionId: ideaRes.data.sessionId,
     problemText: "I need something to water my city's plants",
@@ -367,21 +378,76 @@ try {
   const statusRes = await get('/api/status', { Cookie: cookieHeader });
   assert.equal(statusRes.data.sovereignty?.externalResidentRowsSent, 0, 'Sovereignty telemetry must report 0 external resident rows sent');
 
+  // 12. Software Factory Fleet Audit (all live apps + SQLite PRAGMA quick_check) & Manager Lifecycle Governance (pause/resume)
+  const fleetAudit = await post('/api/apps/audit-all');
+  assert.equal(fleetAudit.status, 200);
+  assert.equal(fleetAudit.data.allPassed, true, 'Fleet-wide security audit must pass 100% of probes across all live apps');
+  assert.equal(fleetAudit.data.allDbOk, true, 'Fleet-wide SQLite PRAGMA quick_check must pass');
+  assert.ok(fleetAudit.data.totalApps >= 2 && fleetAudit.data.passedProbes === fleetAudit.data.totalProbes);
+
+  const clerkPauseBlocked = await post(`/api/apps/${plantSlug}/lifecycle`, { status: 'paused' }, { Cookie: clerkCookie });
+  assert.equal(clerkPauseBlocked.status, 401, 'Clerk must NOT be able to pause an app (Manager required)');
+
+  const pausedRes = await post(`/api/apps/${plantSlug}/lifecycle`, { status: 'paused', reason: 'E2E lifecycle test' }, { Cookie: cookieHeader });
+  assert.equal(pausedRes.status, 200);
+  assert.equal(pausedRes.data.summary.status, 'paused');
+
+  const blockedWhilePaused = await get(`/api/apps/${plantSlug}/public/records`);
+  assert.equal(blockedWhilePaused.status, 423, 'Paused app must return HTTP 423 Locked on public/field traffic');
+  assert.equal(blockedWhilePaused.data.paused, true);
+
+  const csvWhilePaused = await fetch(`${BASE}/api/apps/${plantSlug}/export.csv`, { headers: { Cookie: cookieHeader } });
+  assert.equal(csvWhilePaused.status, 200, 'Sovereign Excel CSV export must remain available even while app is paused');
+
+  const resumedRes = await post(`/api/apps/${plantSlug}/lifecycle`, { status: 'live' }, { Cookie: cookieHeader });
+  assert.equal(resumedRes.status, 200);
+  assert.equal(resumedRes.data.summary.status, 'live');
+  assert.ok(resumedRes.data.auditLog.some((a) => a.action === 'APP_PAUSED' && a.actor.includes('佐藤 健一')), 'Audit log must attribute APP_PAUSED to Manager');
+  assert.ok(resumedRes.data.auditLog.some((a) => a.action === 'APP_RESUMED' && a.actor.includes('佐藤 健一')), 'Audit log must attribute APP_RESUMED to Manager');
+
+  const liveAgainRes = await get(`/api/apps/${plantSlug}/public/records`);
+  assert.equal(liveAgainRes.status, 200, 'Resumed app must serve live traffic again');
+
+  // Verify Safe Manager-Verified App Deletion (Clerk rejected 401, wrong confirmSlug rejected 400, Manager + exact slug succeeds 200 -> 404)
+  const clerkDel = await fetch(`${BASE}/api/apps/${plantSlug}`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json', Cookie: clerkCookie },
+    body: JSON.stringify({ confirmSlug: plantSlug }),
+  });
+  assert.equal(clerkDel.status, 401, 'Clerk must NOT be allowed to delete an app');
+
+  const wrongConfirmDel = await fetch(`${BASE}/api/apps/${plantSlug}`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+    body: JSON.stringify({ confirmSlug: 'wrong-slug' }),
+  });
+  assert.equal(wrongConfirmDel.status, 400, 'Delete must reject mismatched confirmation slug');
+
+  const okDel = await fetch(`${BASE}/api/apps/${plantSlug}`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+    body: JSON.stringify({ confirmSlug: plantSlug }),
+  });
+  assert.equal(okDel.status, 200, 'Manager with exact confirmSlug must delete app cleanly');
+  const afterDelGet = await get(`/api/apps/${plantSlug}/public/records`);
+  assert.equal(afterDelGet.status, 404, 'Deleted app must return 404');
+
   const logoutRes = await post('/api/auth/logout', {}, { Cookie: cookieHeader });
   assert.equal(logoutRes.status, 200);
   const meAfterLogout = await get('/api/auth/me', { Cookie: cookieHeader });
   assert.equal(meAfterLogout.data.user, null, 'Logged-out session must return null user');
   assert.equal(meAfterLogout.data.staffDirectory.length, 0, 'Logged-out session must not return staffDirectory');
 
-  // Clean up test plant app (and any suffixed test evacuation app) so Sakuragawa Town starts clean
-  fs.rmSync(path.resolve(process.cwd(), 'data/apps', plantSlug), { recursive: true, force: true });
+  // Clean up any test archive / suffixed evacuation app
+  fs.rmSync(path.resolve(process.cwd(), 'data/trash'), { recursive: true, force: true });
   if (slug !== 'hinan-meibo') {
     fs.rmSync(path.resolve(process.cwd(), 'data/apps', slug), { recursive: true, force: true });
   }
-  console.log(`[PASS 10/11] Goal-first prompt-only app ("water my city's plants" -> ${plantSlug}) + live-app overwrite guard (${slug}) + 6 GBrain proposals passed.`);
-  console.log(`[PASS 11/11] Town auth isolation, 6 distinct staff PINs, Manager-only branding, unified cookie audit attribution (高橋 美穂), and UTF-8 BOM Excel CSV export passed.`);
+  console.log(`[PASS 10/12] Goal-first prompt-only app ("water my city's plants" -> ${plantSlug}) + live-app overwrite guard (${slug}) + 6 GBrain proposals passed.`);
+  console.log(`[PASS 11/12] Town auth isolation, 6 distinct staff PINs, Manager-only branding, unified cookie audit attribution (高橋 美穂), safe delete, and UTF-8 BOM Excel CSV export passed.`);
+  console.log(`[PASS 12/12] Fleet security audit (${fleetAudit.data.totalApps} apps, ${fleetAudit.data.passedProbes}/${fleetAudit.data.totalProbes} probes, SQLite OK) & Manager pause/resume lifecycle (423 lock + sovereign CSV intact) passed.`);
 
-  console.log('\nALL 11 HARDENED VERIFICATION GATES PASSED.');
+  console.log('\nALL 12 HARDENED VERIFICATION GATES PASSED.');
 } finally {
   server.close();
   await closeGbrainClient();

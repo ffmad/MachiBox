@@ -15,6 +15,8 @@ import {
   getLastUsedProvider,
   getSovereigntyTelemetry,
   generateAppLogo,
+  generateLogoConcepts,
+  generateAppProposals,
   ideateAppFromPrompt,
   generateGuidedQuestions,
   compileCivicSpec,
@@ -35,6 +37,9 @@ import {
   provisionApp,
   updateAppSpec,
   approveAndPublishApp,
+  checkAppDbIntegrity,
+  saveLastSecurityAudit,
+  setAppLifecycle,
   queryRecords,
   exportRecordsCsv,
   createRecord,
@@ -43,6 +48,7 @@ import {
   testShadowMigration,
   applyShadowMigration,
   rollbackApp,
+  deleteApp,
 } from './app-runtime.mjs';
 import { runRedTeamProbes } from './redteam.mjs';
 import { ensureSakuragawaTownSeeded } from './seed-town.mjs';
@@ -809,6 +815,51 @@ export function createServer(options = {}) {
         return sendJson(res, 200, { ...qRes, brainContext: brainRes });
       }
 
+      // === Step 2B: Conversational Visual & 3-Logo Proposals (AFTER 3 Questions!) ===
+      if (method === 'POST' && pathname === '/api/factory/proposals') {
+        if (!checkIdeateRateLimit(getRateLimitKey(req, 'ideate'))) {
+          return sendJson(res, 429, { error: 'Too many requests — please wait a moment.' });
+        }
+        const body = await readJsonBody(req);
+        const session = importSessions.get(body.sessionId);
+        if (!session) return sendJson(res, 404, { error: 'Import session expired; please start again' });
+        const safeProblem = scrubPromptPii(body.problemText || '', 500);
+        const town = getTownProfile();
+        const customBp = session.schemaSummaryForLLM?.customBlueprint || {};
+        const titleJa = customBp.titleJa || body.titleJa || session.stats?.filename || '';
+        const titleEn = customBp.titleEn || body.titleEn || '';
+        const departmentJa = customBp.departmentJa || '';
+        const appType = customBp.ui?.appType || (/避難|evac/i.test(safeProblem) ? 'evacuation-command' : /クマ|熊|ヒグマ|bear/i.test(safeProblem) ? 'wildlife-radar' : 'care-tracker');
+
+        const [appProposals, logos] = await Promise.all([
+          generateAppProposals({
+            schemaSummary: session.schemaSummaryForLLM,
+            problemText: safeProblem,
+            answers: body.answers || {},
+            town,
+            forceReplay: forceReplayMode,
+          }),
+          generateLogoConcepts({
+            titleJa,
+            titleEn,
+            departmentJa,
+            problemText: safeProblem,
+            accentColor: body.accentColor || '#1F6448',
+            appType,
+            forceReplay: forceReplayMode,
+          }),
+        ]);
+
+        return sendJson(res, 200, {
+          mode: appProposals.mode,
+          provider: appProposals.provider,
+          mascotLineJa: appProposals.mascotLineJa,
+          mascotLineEn: appProposals.mascotLineEn,
+          logos,
+          visuals: appProposals.visuals,
+        });
+      }
+
       // === Step 3 & 4: Compile Spec & Provision Local SQLite App ===
       if (method === 'POST' && pathname === '/api/factory/provision') {
         const body = await readJsonBody(req);
@@ -822,6 +873,7 @@ export function createServer(options = {}) {
           answers: body.answers || {},
           theme: body.theme || 'civic-paper',
           branding: body.branding || null,
+          uiOverride: body.ui || null,
           brainHits: brainRes.results,
           unhardenedDraft: body.unhardenedDraft !== false,
           forceReplay: forceReplayMode,
@@ -852,7 +904,7 @@ export function createServer(options = {}) {
         });
       }
 
-      // === Step 4B: Run REAL Live HTTP Red-Team Probes ===
+      // === Step 4B: Run REAL Live HTTP Red-Team Probes (+ SQLite Integrity Check) ===
       const redteamMatch = pathname.match(/^\/api\/factory\/redteam\/([a-z0-9-]+)$/);
       if (method === 'POST' && redteamMatch) {
         const slug = redteamMatch[1];
@@ -860,7 +912,9 @@ export function createServer(options = {}) {
           probeToken: INTERNAL_PROBE_TOKEN,
           resetRateLimitFn: (k) => clearPinFailures(`clerk:probe:${k}`),
         });
-        return sendJson(res, 200, report);
+        const dbIntegrity = checkAppDbIntegrity(slug);
+        saveLastSecurityAudit(slug, { report, dbIntegrity });
+        return sendJson(res, 200, { ...report, dbIntegrity });
       }
 
       // === Step 4C: Auto-Harden Loop (Patch Spec -> Re-Run Real Probes!) ===
@@ -915,6 +969,8 @@ export function createServer(options = {}) {
           probeToken: INTERNAL_PROBE_TOKEN,
           resetRateLimitFn: (k) => clearPinFailures(`clerk:probe:${k}`),
         });
+        const dbIntegrity = checkAppDbIntegrity(slug);
+        saveLastSecurityAudit(slug, { report: probeReport, dbIntegrity });
         if (!probeReport.allPassed) {
           return sendJson(res, 400, {
             error: 'Cannot stamp 承認 while security probes are failing! Run Auto-Harden first.',
@@ -939,9 +995,87 @@ export function createServer(options = {}) {
         });
       }
 
-      // === App Management, QR, Audit Log, Export ===
+      // === App Management, Fleet Security Audit, Lifecycle Governance, QR, Audit Log, Export ===
       if (method === 'GET' && pathname === '/api/apps') {
         return sendJson(res, 200, { apps: listApps() });
+      }
+
+      if (method === 'POST' && pathname === '/api/apps/audit-all') {
+        const all = listApps().filter((a) => a.status === 'live' || a.status === 'paused');
+        const results = [];
+        let totalProbes = 0;
+        let passedProbes = 0;
+        let passedApps = 0;
+        let allDbOk = true;
+        for (const app of all) {
+          const report = await runRedTeamProbes(app.slug, internalBase, {
+            probeToken: INTERNAL_PROBE_TOKEN,
+            resetRateLimitFn: (k) => clearPinFailures(`clerk:probe:${k}`),
+          });
+          const dbIntegrity = checkAppDbIntegrity(app.slug);
+          saveLastSecurityAudit(app.slug, { report, dbIntegrity });
+          totalProbes += report.totalCount;
+          passedProbes += report.passedCount;
+          if (report.allPassed && dbIntegrity.ok) passedApps++;
+          if (!dbIntegrity.ok) allDbOk = false;
+          results.push({
+            slug: app.slug,
+            titleJa: app.titleJa,
+            titleEn: app.titleEn,
+            status: app.status,
+            passedCount: report.passedCount,
+            totalCount: report.totalCount,
+            allPassed: report.allPassed,
+            dbIntegrity,
+            ranAt: report.ranAt,
+          });
+        }
+        return sendJson(res, 200, {
+          ranAt: new Date().toISOString(),
+          totalApps: results.length,
+          passedApps,
+          totalProbes,
+          passedProbes,
+          allDbOk,
+          allPassed: passedApps === results.length && allDbOk,
+          results,
+        });
+      }
+
+      const lifecycleMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/lifecycle$/);
+      if (method === 'POST' && lifecycleMatch) {
+        const mgr = enforceManagerAuth(req, res);
+        if (!mgr) return;
+        const slug = lifecycleMatch[1];
+        const body = await readJsonBody(req);
+        const summary = setAppLifecycle(slug, {
+          status: body.status,
+          actorName: formatStaffDisplayName(mgr),
+          reason: body.reason || '',
+        });
+        return sendJson(res, 200, {
+          summary,
+          spec: sanitizeSpecForClient(getAppSpec(slug)),
+          auditLog: getAuditLog(slug, 30),
+        });
+      }
+
+      const appDeleteMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)$/);
+      if (method === 'DELETE' && appDeleteMatch) {
+        const mgr = enforceManagerAuth(req, res);
+        if (!mgr) return;
+        const slug = appDeleteMatch[1];
+        const body = await readJsonBody(req);
+        const delRes = deleteApp(slug, {
+          actorName: formatStaffDisplayName(mgr),
+          confirmSlug: body.confirmSlug || '',
+        });
+        if (delRes.status !== 200) return sendJson(res, delRes.status, delRes);
+        return sendJson(res, 200, {
+          ok: true,
+          deletedSlug: slug,
+          apps: listApps(),
+        });
       }
 
       const appSummaryMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/(?:summary|detail)$/);
@@ -1234,6 +1368,8 @@ export function createServer(options = {}) {
           probeToken: INTERNAL_PROBE_TOKEN,
           resetRateLimitFn: (k) => clearPinFailures(`clerk:probe:${k}`),
         });
+        const dbIntegrity = checkAppDbIntegrity(slug);
+        saveLastSecurityAudit(slug, { report: probeReport, dbIntegrity });
         if (!probeReport.allPassed) {
           rollbackApp(slug, prevVer, 'machibox-safety-guard');
           return sendJson(res, 400, {

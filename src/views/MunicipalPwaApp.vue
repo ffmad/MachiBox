@@ -28,6 +28,7 @@ const filterAgeOver = ref(false);
 const filterOverdueOnly = ref(false);
 const loading = ref(true);
 const loadError = ref('');
+const pausedState = ref(null);
 const isOffline = ref(!navigator.onLine);
 const simulateOffline = ref(false);
 const effectivelyOffline = computed(() => isOffline.value || simulateOffline.value);
@@ -407,6 +408,7 @@ function saveQueue() {
 async function fetchRecords() {
   loading.value = true;
   loadError.value = '';
+  pausedState.value = null;
   usedOfflineCache.value = false;
 
   if (effectivelyOffline.value) {
@@ -450,6 +452,14 @@ async function fetchRecords() {
     });
     const data = await res.json();
 
+    if (res.status === 423 || data.paused) {
+      pausedState.value = data;
+      if (data.spec) spec.value = data.spec;
+      records.value = [];
+      analytics.value = null;
+      loading.value = false;
+      return;
+    }
     if (res.status === 401 || res.status === 429) {
       pinVerified.value = false;
       sessionUser.value = null;
@@ -1223,6 +1233,19 @@ onUnmounted(() => {
 
       <div v-if="loading" class="surface-card empty-state">
         {{ lang === 'ja' ? '読み込み中…' : 'Loading…' }}
+      </div>
+      <div v-else-if="pausedState" class="surface-card paused-state">
+        <span class="quiet-pill warn">{{ lang === 'ja' ? '一時停止中（メンテナンス）' : 'Paused (Maintenance)' }}</span>
+        <h2 class="paused-title">{{ lang === 'ja' ? 'このアプリは現在、役場管理者により一時停止中です' : 'This app is temporarily paused by Town Hall' }}</h2>
+        <p class="paused-desc">
+          {{ pausedState.pausedReason || (lang === 'ja' ? '点検・棚卸し作業のため現場からの閲覧・更新を一時停止しています。' : 'Field reads and writes are paused during maintenance.') }}
+        </p>
+        <p v-if="pausedState.pausedBy" class="paused-meta">
+          {{ lang === 'ja' ? `停止操作：${pausedState.pausedBy}` : `Paused by: ${pausedState.pausedBy}` }}
+        </p>
+        <a href="/" class="btn btn-secondary btn-sm" style="margin-top: 10px">
+          {{ lang === 'ja' ? '管理画面（MachiBox）へ戻る' : 'Back to MachiBox Studio' }}
+        </a>
       </div>
       <div v-else-if="loadError" class="surface-card error-state">
         {{ loadError }}
@@ -2500,6 +2523,32 @@ onUnmounted(() => {
   justify-content: center;
   font-size: 13.5px;
   padding: 9px 12px;
+}
+
+.paused-state {
+  padding: 28px 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+.paused-title {
+  margin: 4px 0 0;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text);
+}
+.paused-desc {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--text-2);
+  max-width: 440px;
+}
+.paused-meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 @media (max-width: 640px) {

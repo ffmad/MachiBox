@@ -319,6 +319,10 @@ export function getAppSummary(slug) {
     status: meta.status || 'draft',
     approvedAt: meta.approvedAt || null,
     approverName: meta.approverName || null,
+    pausedAt: meta.pausedAt || null,
+    pausedBy: meta.pausedBy || null,
+    pausedReason: meta.pausedReason || null,
+    lastAudit: meta.lastAudit || null,
     lastBackupAt: meta.lastBackupAt || null,
     updatedAt,
     rowCount,
@@ -560,11 +564,99 @@ export function approveAndPublishApp(slug, { approverName = '佐藤 課長（防
   meta.status = 'live';
   meta.approvedAt = now;
   meta.approverName = approverName;
+  meta.pausedAt = null;
+  meta.pausedBy = null;
+  meta.pausedReason = null;
   meta.lastBackupAt = now;
+  if (probeReport) {
+    meta.lastAudit = {
+      ranAt: probeReport.ranAt || now,
+      passedCount: probeReport.passedCount,
+      totalCount: probeReport.totalCount,
+      allPassed: Boolean(probeReport.allPassed),
+      dbIntegrityOk: true,
+    };
+  }
   saveAppMeta(slug, meta);
 
   appendAudit(slug, approverName, 'RINGI_APPROVED_DEPLOY', `Stamped 承認 (v${spec.version || 1}): ${ringiSummary}`);
   recordAppInBrain(slug, spec, `Stamped 承認 by ${approverName}: ${ringiSummary}`);
+  return getAppSummary(slug);
+}
+
+/**
+ * Run real SQLite PRAGMA quick_check on both prod.sqlite and audit.sqlite for Day-N health monitoring.
+ */
+export function checkAppDbIntegrity(slug) {
+  const checkedAt = new Date().toISOString();
+  let prodOk = false;
+  let auditOk = true;
+  if (fs.existsSync(dbPath(slug))) {
+    const db = openDb(dbPath(slug));
+    try {
+      const row = db.prepare('PRAGMA quick_check').get();
+      prodOk = Object.values(row || {})[0] === 'ok';
+    } finally {
+      db.close();
+    }
+  }
+  if (fs.existsSync(auditDbPath(slug))) {
+    const adb = openAuditDb(slug);
+    try {
+      const row = adb.prepare('PRAGMA quick_check').get();
+      auditOk = Object.values(row || {})[0] === 'ok';
+    } finally {
+      adb.close();
+    }
+  }
+  return { prodOk, auditOk, ok: prodOk && auditOk, checkedAt };
+}
+
+export function saveLastSecurityAudit(slug, { report, dbIntegrity = null } = {}) {
+  if (!getAppSpec(slug) || !report) return null;
+  const meta = getAppMeta(slug);
+  meta.lastAudit = {
+    ranAt: report.ranAt || new Date().toISOString(),
+    passedCount: Number(report.passedCount || 0),
+    totalCount: Number(report.totalCount || 6),
+    allPassed: Boolean(report.allPassed),
+    dbIntegrityOk: dbIntegrity ? Boolean(dbIntegrity.ok) : true,
+  };
+  saveAppMeta(slug, meta);
+  return meta.lastAudit;
+}
+
+/**
+ * Manager-governed App Lifecycle Transition (`live` <-> `paused`).
+ * Paused apps stop field reads/writes with HTTP 423 while preserving sovereign CSV/JSON exports & immutable audit.sqlite.
+ */
+export function setAppLifecycle(slug, { status, actorName = '佐藤 課長', reason = '' } = {}) {
+  const spec = getAppSpec(slug);
+  if (!spec) throw new Error(`App not found: ${slug}`);
+  const meta = getAppMeta(slug);
+  if (status !== 'live' && status !== 'paused') {
+    throw new Error('Lifecycle status must be "live" or "paused"');
+  }
+  if (meta.status === 'staging' || meta.status === 'draft') {
+    throw new Error('Staging apps must pass Ringi 承認 approval before lifecycle transitions');
+  }
+  const now = new Date().toISOString();
+  meta.status = status;
+  if (status === 'paused') {
+    meta.pausedAt = now;
+    meta.pausedBy = actorName;
+    meta.pausedReason = String(reason || '管理者による一時停止（メンテナンス・棚卸し中）').slice(0, 120);
+    saveAppMeta(slug, meta);
+    appendAudit(slug, actorName, 'APP_PAUSED', `Paused app: ${meta.pausedReason}`);
+    recordAppInBrain(slug, spec, `Lifecycle paused by ${actorName}: ${meta.pausedReason}`);
+  } else {
+    meta.pausedAt = null;
+    meta.pausedBy = null;
+    meta.pausedReason = null;
+    saveAppMeta(slug, meta);
+    appendAudit(slug, actorName, 'APP_RESUMED', 'Resumed live service for field staff');
+    recordAppInBrain(slug, spec, `Lifecycle resumed to live by ${actorName}`);
+  }
   return getAppSummary(slug);
 }
 
@@ -738,7 +830,18 @@ export function queryRecords(slug, { role = 'public', pin = '', search = '', dis
   if (!spec) return { status: 404, error: 'App not found' };
   const meta = getAppMeta(slug);
 
-  // Enforce Ringi approval gate: staging apps refuse live requests unless running local red-team probe!
+  // Enforce Ringi staging gate & Manager lifecycle pause gate
+  if (meta.status === 'paused' && !allowStagingProbe) {
+    return {
+      status: 423,
+      paused: true,
+      pausedBy: meta.pausedBy || '',
+      pausedAt: meta.pausedAt || '',
+      pausedReason: meta.pausedReason || '',
+      spec: sanitizeSpecForClient(spec),
+      error: 'このアプリは現在、役場管理者により一時停止（メンテナンス中）です。再開やCSV出力は管理画面から行えます。',
+    };
+  }
   if (meta.status !== 'live' && !allowStagingProbe) {
     return {
       status: 403,
@@ -860,6 +963,7 @@ export function createRecord(slug, payload, { pin = '', authenticatedUser = null
   const spec = getAppSpec(slug);
   if (!spec) return { status: 404, error: 'App not found' };
   const meta = getAppMeta(slug);
+  if (meta.status === 'paused') return { status: 423, paused: true, error: 'このアプリは一時停止中のため新規登録できません' };
   if (meta.status !== 'live') return { status: 403, error: 'App awaiting Ringi approval' };
   if (spec.security.requirePinForFullRoster && !authenticatedUser && !verifyClerkPin(slug, pin)) {
     return { status: 401, error: 'Clerk PIN or staff login required to create records' };
@@ -899,6 +1003,7 @@ export function updateRecord(slug, id, payload, { pin = '', forceDowngrade = fal
   const spec = getAppSpec(slug);
   if (!spec) return { status: 404, error: 'App not found' };
   const meta = getAppMeta(slug);
+  if (meta.status === 'paused') return { status: 423, paused: true, error: 'このアプリは一時停止中のため更新できません' };
   if (meta.status !== 'live') return { status: 403, error: 'App awaiting Ringi approval' };
   if (spec.security.requirePinForFullRoster && !authenticatedUser && !verifyClerkPin(slug, pin)) {
     return { status: 401, error: 'Clerk PIN or staff login required to update records' };
@@ -1225,4 +1330,36 @@ export function rollbackApp(slug, targetVersion, approverName = '佐藤 課長�
 
   recordAppInBrain(slug, restoredSpec, `Non-destructive rollback v${currentVersion} → v${vNum} (0 resident updates lost)`);
   return getAppSummary(slug);
+}
+
+/**
+ * Manager-Verified Safe App Deletion:
+ * Requires exact slug confirmation, writes final APP_DELETED entry to immutable audit.sqlite,
+ * and archives the app folder into `data/trash/<slug>-<ts>` (preserving local municipal audit records)
+ * while removing it cleanly from active `data/apps/`.
+ */
+export function deleteApp(slug, { actorName = '課長', confirmSlug = '' } = {}) {
+  const cleanSlug = String(slug || '').trim();
+  if (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(cleanSlug)) {
+    return { status: 400, error: 'Invalid app slug' };
+  }
+  const spec = getAppSpec(cleanSlug);
+  if (!spec) return { status: 404, error: 'App not found' };
+  if (String(confirmSlug || '').trim() !== cleanSlug) {
+    return { status: 400, error: `確認用アプリID（${cleanSlug}）が一致しません / Confirmation slug mismatch` };
+  }
+
+  appendAudit(cleanSlug, actorName, 'APP_DELETED', `Manager verified deletion of "${spec.titleJa}" (${cleanSlug})`);
+
+  const srcDir = appDir(cleanSlug);
+  const trashRoot = path.resolve(process.cwd(), 'data/trash');
+  fs.mkdirSync(trashRoot, { recursive: true });
+  const archivedDir = path.join(trashRoot, `${cleanSlug}-${Date.now()}`);
+  try {
+    fs.renameSync(srcDir, archivedDir);
+  } catch {
+    fs.cpSync(srcDir, archivedDir, { recursive: true });
+    fs.rmSync(srcDir, { recursive: true, force: true });
+  }
+  return { status: 200, ok: true, deletedSlug: cleanSlug, archivedAt: archivedDir };
 }

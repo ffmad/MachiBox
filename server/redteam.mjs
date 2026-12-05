@@ -29,8 +29,10 @@ export async function runRedTeamProbes(slug, baseUrl, { probeToken = '', resetRa
 
   // Probe 1: Unauthenticated Clerk Roster Access
   {
+    const authProbeKey = `probe-auth-${slug}-${Date.now()}`;
     const url = `${baseUrl}/api/apps/${slug}/clerk/records`;
-    const res = await fetch(url, { headers: PROBE_HDR });
+    const res = await fetch(url, { headers: { ...PROBE_HDR, 'X-Probe-Client': authProbeKey } });
+    if (typeof resetRateLimitFn === 'function') resetRateLimitFn(authProbeKey);
     const bodyText = await res.text();
     const pass = res.status === 401;
     probes.push({

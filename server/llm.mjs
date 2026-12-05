@@ -81,7 +81,7 @@ async function callGemini(prompt) {
 
 async function callOpenAI(prompt) {
   const key = getKey('OPENAI_API_KEY');
-  const model = process.env.OPENAI_MODEL || 'gpt-4o-mini';
+  const model = process.env.OPENAI_MODEL || 'gpt-5.4-mini-2026-03-17';
   const res = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: {
@@ -107,14 +107,18 @@ async function callOpenAI(prompt) {
 
 async function callAnthropic(prompt) {
   const key = getKey('ANTHROPIC_API_KEY');
-  const model = process.env.ANTHROPIC_MODEL || 'claude-3-5-haiku-latest';
+  const model = process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5-20250929';
+  const headers = {
+    'Content-Type': 'application/json',
+    'x-api-key': key,
+    'anthropic-version': '2023-06-01',
+  };
+  if (process.env.ANTHROPIC_WORKSPACE_ID) {
+    headers['anthropic-workspace-id'] = process.env.ANTHROPIC_WORKSPACE_ID;
+  }
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': key,
-      'anthropic-version': '2023-06-01',
-    },
+    headers,
     body: JSON.stringify({
       model,
       max_tokens: 2048,
@@ -195,6 +199,355 @@ function buildReplaySvgLogo({ titleJa = '', accentColor = '#1F6448', appType = '
   }
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192"><rect width="192" height="192" rx="44" fill="#F5F2EA"/><rect x="10" y="10" width="172" height="172" rx="36" fill="none" stroke="${accent}" stroke-opacity="0.22" stroke-width="4"/>${glyph}</svg>`;
   return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+}
+
+async function callGeminiImage(prompt, model = 'gemini-3.1-flash-lite-image') {
+  const key = getKey('GEMINI_API_KEY');
+  if (!key) return null;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: { responseModalities: ['IMAGE'] },
+    }),
+    signal: AbortSignal.timeout(22000),
+  });
+  if (!res.ok) throw new Error(`Gemini Image ${model} HTTP ${res.status}`);
+  const data = await res.json();
+  const part = data?.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
+  if (!part?.inlineData?.data) throw new Error('No image bytes returned');
+  const mime = part.inlineData.mimeType || 'image/jpeg';
+  llmSchemaHeaderCalls++;
+  return {
+    provider: `Gemini (${model.replace('gemini-', '').replace('-image', '')})`,
+    logoBase64: `data:${mime};base64,${part.inlineData.data}`,
+  };
+}
+
+async function callOpenAiImage(prompt, model = 'gpt-image-2.6-flare') {
+  const key = getKey('OPENAI_API_KEY');
+  if (!key) return null;
+  const res = await fetch('https://api.openai.com/v1/images/generations', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${key}`,
+    },
+    body: JSON.stringify({
+      model: process.env.OPENAI_IMAGE_MODEL || model,
+      prompt,
+      size: '1024x1024',
+    }),
+    signal: AbortSignal.timeout(25000),
+  });
+  if (!res.ok) throw new Error(`OpenAI Image HTTP ${res.status}`);
+  const data = await res.json();
+  const b64 = data?.data?.[0]?.b64_json;
+  if (!b64) throw new Error('No b64_json returned from OpenAI Image');
+  llmSchemaHeaderCalls++;
+  return {
+    provider: `GPT Image (${process.env.OPENAI_IMAGE_MODEL || '2.6-flare'})`,
+    logoBase64: `data:image/png;base64,${b64}`,
+  };
+}
+
+/**
+ * Generate 3 DISTINCT bespoke AI app logos in PARALLEL across connected image APIs
+ * (Gemini Image 3.1 + OpenAI GPT Image 2.6 + Gemini Image 2.5), with zero-key SVG fallback!
+ */
+export async function generateLogoConcepts({
+  titleJa = '',
+  titleEn = '',
+  departmentJa = '',
+  problemText = '',
+  accentColor = '#1F6448',
+  appType = 'care-tracker',
+  forceReplay = false,
+} = {}) {
+  const safePrompt = scrubPromptPii(`${titleEn} ${titleJa} ${problemText}`, 160);
+  const accent = /^#[0-9a-fA-F]{6}$/.test(String(accentColor || '')) ? accentColor : '#1F6448';
+
+  const specs = [
+    {
+      id: 'crest',
+      styleJa: '和モダン紋章',
+      styleEn: 'Modern Civic Crest',
+      accent: accent,
+      prompt: `Minimalist Japanese municipal emblem icon on warm off-white (#F5F2EA) square background, symbolizing "${safePrompt}" (${departmentJa || 'Town Hall'}). Clean flat vector geometry in ${accent} with crisp symmetry like Nagano/Hokkaido town crests, centered with generous padding, strictly NO text, NO letters, NO watermark.`,
+      preferredEngine: 'gemini-lite',
+    },
+    {
+      id: 'pictogram',
+      styleJa: 'くっきり現場ピクト',
+      styleEn: 'Field High-Contrast',
+      accent: '#B83227',
+      prompt: `Bold high-contrast modern Japanese public signage mobile app icon on clean soft ivory (#FAF8F2) square tile, symbolizing "${safePrompt}". Strong clear silhouette in vermilion (#B83227) and deep navy (#1E4268), instantly legible outdoors on a smartphone home screen, flat modern civic style, strictly NO text, NO numbers, NO watermark.`,
+      preferredEngine: 'openai-gpt',
+    },
+    {
+      id: 'friendly',
+      styleJa: '親しみイラストバッジ',
+      styleEn: 'Warm Friendly Badge',
+      accent: '#1E4268',
+      prompt: `Warm approachable Japanese stationery-style flat illustrated app icon on soft warm cream (#F7F6F2) square tile, symbolizing "${safePrompt}". Soft rounded organic shapes in forest green (#1F6448) and warm slate blue (#1E4268), friendly neighborhood municipal feel, centered composition, strictly NO text, NO letters, NO watermark.`,
+      preferredEngine: 'gemini-flash',
+    },
+  ];
+
+  if (forceReplay || (!getKey('GEMINI_API_KEY') && !getKey('OPENAI_API_KEY'))) {
+    return specs.map((s) => ({
+      id: s.id,
+      styleJa: s.styleJa,
+      styleEn: s.styleEn,
+      accent: s.accent,
+      mode: 'replay',
+      provider: 'Local SVG Emblem',
+      logoBase64: buildReplaySvgLogo({ titleJa, accentColor: s.accent, appType }),
+    }));
+  }
+
+  const results = await Promise.all(
+    specs.map(async (s) => {
+      try {
+        let out = null;
+        if (s.preferredEngine === 'openai-gpt' && getKey('OPENAI_API_KEY')) {
+          out = await callOpenAiImage(s.prompt).catch(() => null);
+        }
+        if (!out && s.preferredEngine === 'gemini-flash' && getKey('GEMINI_API_KEY')) {
+          out = await callGeminiImage(s.prompt, 'gemini-2.5-flash-image').catch(() => null);
+        }
+        if (!out && getKey('GEMINI_API_KEY')) {
+          out = await callGeminiImage(s.prompt, 'gemini-3.1-flash-lite-image').catch(() => null);
+        }
+        if (!out && getKey('OPENAI_API_KEY')) {
+          out = await callOpenAiImage(s.prompt).catch(() => null);
+        }
+        if (out?.logoBase64) {
+          return {
+            id: s.id,
+            styleJa: s.styleJa,
+            styleEn: s.styleEn,
+            accent: s.accent,
+            mode: 'live',
+            provider: out.provider,
+            logoBase64: out.logoBase64,
+          };
+        }
+      } catch (err) {
+        console.warn(`[MachiBox LogoConcept ${s.id}] fallback:`, err.message);
+      }
+      return {
+        id: s.id,
+        styleJa: s.styleJa,
+        styleEn: s.styleEn,
+        accent: s.accent,
+        mode: 'replay',
+        provider: 'Local SVG Emblem',
+        logoBase64: buildReplaySvgLogo({ titleJa, accentColor: s.accent, appType }),
+      };
+    })
+  );
+  return results;
+}
+
+/**
+ * Step 2 -> Step 3: After the clerk answers the 3 questions, Machibako synthesizes
+ * 3 genuinely distinct visual & functional app concepts tailored to their needs!
+ */
+export async function generateAppProposals({
+  schemaSummary,
+  problemText = '',
+  answers = {},
+  town = null,
+  forceReplay = false,
+} = {}) {
+  const customBp = schemaSummary?.customBlueprint || {};
+  const baseUi = customBp.ui || {};
+  const cols = schemaSummary?.columns || [];
+  const colSlugs = new Set(cols.map((c) => c.slug));
+  const dateCol = baseUi.dateTrackerField || cols.find((c) => c.type === 'date' && c.pii !== 'birthdate')?.slug || null;
+  const noteCol = baseUi.highlightField || cols.find((c) => /detail|note|memo|issue|plant|medical|slot/i.test(`${c.slug} ${c.label}`))?.slug || cols[2]?.slug || null;
+  const text = `${customBp.titleJa || ''} ${problemText}`;
+  const isBear = /bear|wildlife|クマ|熊|ヒグマ|鳥獣/i.test(text);
+  const isEvac = /evac|hinan|避難|要支援/i.test(text) || cols.some((c) => c.pii === 'birthdate');
+  const isWater = /water|plant|park|flower|花|水やり|植栽|公園/i.test(text);
+  const isBooking = /facilit|hall|car|vehicle|公民館|公用車|予約/i.test(text);
+
+  const primaryType =
+    baseUi.appType ||
+    (isBear ? 'wildlife-radar' : isEvac ? 'evacuation-command' : isWater ? 'care-tracker' : isBooking ? 'booking-board' : 'field-dispatch');
+
+  const townJa = town?.nameJa || 'ニセコ町';
+
+  const fallbackVisuals = [
+    {
+      id: 'command-focused',
+      nameJa: isBear
+        ? '警戒レーダー・高コントラスト型'
+        : isEvac
+        ? '防災コマンド・年齢＆地区ボード型'
+        : isWater
+        ? '水やり経過日数・1タップ記録型'
+        : isBooking
+        ? '空き状況スピード予約ボード型'
+        : '現場優先・即時ディスパッチ型',
+      nameEn: isBear
+        ? 'High-Alert Wildlife Radar'
+        : isEvac
+        ? 'Disaster Command & Senior Cohort'
+        : isWater
+        ? 'Freshness Gauge & 1-Tap Watering'
+        : isBooking
+        ? 'Live Availability Booking Board'
+        : 'Rapid Field Dispatch',
+      taglineJa: isBear
+        ? '通学路アラート帯と48時間以内の目撃を赤く強調。屋外スマホで迷わず確認。'
+        : isEvac
+        ? '地区別進捗と75歳以上の高齢者を上部に集約。要緊急支援を最優先表示。'
+        : isWater
+        ? '最終水やり日からの経過ゲージと「今すぐ記録」ボタンを主役にした現場設計。'
+        : '優先度の高い案件と地区別の進捗をひと目で把握できる構成。',
+      taglineEn: 'Prioritizes urgent alerts, neighborhood progress bars, and fast 1-tap field action.',
+      theme: isBear || isEvac ? 'field-contrast' : 'civic-paper',
+      accentColor: isBear || isEvac ? '#B83227' : isWater ? '#1F6448' : '#1E4268',
+      previewStyle: primaryType,
+      featuresJa: isBear
+        ? ['通学路・48時間警戒アラート帯', '地区別ヒグマ危険度ボード', '1タップ安全確認ボタン']
+        : isEvac
+        ? ['65+/75+/85+ 高齢者カウント', 'カルティエ別進捗バー', '医療配慮ハイライト']
+        : isWater
+        ? ['最終水やり経過日数ゲージ', '地区別水やり進捗ボード', '1タップ「水やり完了」記録']
+        : ['上部KPIサマリー', '地区別ステータスボード', '1タップ現場更新'],
+      featuresEn: ['Live KPI metrics', 'Neighborhood progress board', '1-tap field update'],
+      ui: {
+        ...baseUi,
+        appType: primaryType,
+        dateTrackerField: dateCol,
+        highlightField: noteCol,
+        showDistrictBoard: true,
+      },
+    },
+    {
+      id: 'calm-stationery',
+      nameJa: '和紙デスク・あんしん巡回手帳型',
+      nameEn: 'Calm Paper Daily Ledger',
+      taglineJa: '目が疲れにくい和紙配色。50代以上の職員や地域ボランティアにもやさしい整理された構成。',
+      taglineEn: 'Warm paper palette built for calm daily check-ins by staff and community volunteers.',
+      theme: 'civic-paper',
+      accentColor: '#1F6448',
+      previewStyle: dateCol ? 'care-tracker' : primaryType,
+      featuresJa: ['落ち着いた和紙・杉グリーン配色', '経過日数チェック＆簡単編集', 'Excel用CSVワンクリック出力'],
+      featuresEn: ['Calm warm-paper palette', 'Simple care checklist & editing', '1-click Excel CSV export'],
+      ui: {
+        ...baseUi,
+        appType: isBear ? 'wildlife-radar' : (dateCol ? 'care-tracker' : primaryType),
+        dateTrackerField: dateCol,
+        highlightField: noteCol,
+        showDistrictBoard: true,
+      },
+    },
+    {
+      id: 'field-map-photo',
+      nameJa: '現場写真・Googleマップ連動型',
+      nameEn: 'Field Photo & Map First',
+      taglineJa: '現場写真とGoogleマップのピンを重視。パトロールカーや現地確認の引き継ぎに最適。',
+      taglineEn: 'Spotlights field photos, map pins, and warm community styling for on-site handoffs.',
+      theme: 'warm-town',
+      accentColor: '#1E4268',
+      previewStyle: 'field-dispatch',
+      featuresJa: ['各カードにGoogleマップ直リンク', '現場写真アップロード対応', '住民向け公開時は連絡先を自動伏せ字'],
+      featuresEn: ['Direct Google Maps pins', 'Local field photo capture', 'Automatic public PII masking'],
+      ui: {
+        ...baseUi,
+        appType: isEvac ? 'evacuation-command' : isBear ? 'wildlife-radar' : 'field-dispatch',
+        dateTrackerField: dateCol,
+        highlightField: noteCol,
+        showDistrictBoard: true,
+      },
+    },
+  ];
+
+  if (!forceReplay) {
+    const live = await tryLiveLLM(
+      `You are Machibako, a thoughtful Japanese municipal UX designer for ${townJa}.
+The town clerk asked for: "${scrubPromptPii(problemText, 300)}"
+Their app draft is "${customBp.titleJa || schemaSummary?.filename}" with columns: ${JSON.stringify(cols.map((c) => ({ slug: c.slug, label: c.label, type: c.type })))}
+Their answers to the 3 discovery questions: ${JSON.stringify(answers)}
+
+Now propose EXACTLY 3 distinct, practical UI & visual design concepts for their town app so they can pick their favorite!
+Return ONLY valid JSON:
+{
+  "mascotLineJa": "1 warm Japanese sentence saying 'Now I understand your needs better! Which of these 3 logos and 3 screen designs feels right?' ending in ばこ？ or ばこ！",
+  "mascotLineEn": "1 warm short English sentence",
+  "visuals": [
+    {
+      "id": "v1",
+      "nameJa": "Short catchy Japanese design concept name (10-16 chars)",
+      "nameEn": "Short English name",
+      "taglineJa": "1 crisp Japanese sentence explaining why this layout fits their answers",
+      "taglineEn": "1 short English sentence",
+      "theme": "field-contrast | civic-paper | warm-town",
+      "accentColor": "#B83227 | #1F6448 | #1E4268 | #6B4F3B | #2D4236 | #254B6E",
+      "appType": "wildlife-radar | care-tracker | evacuation-command | field-dispatch | booking-board",
+      "featuresJa": ["Short chip 1", "Short chip 2", "Short chip 3"],
+      "featuresEn": ["Chip 1", "Chip 2", "Chip 3"],
+      "quickActionLabelJa": "1-tap action button label"
+    }
+  ]
+}
+Rules:
+- Each of the 3 visuals MUST use a DIFFERENT theme ("field-contrast", "civic-paper", "warm-town") and a DIFFERENT accentColor hex from the allowed list!
+- Tailor every title, rationale, and feature chip strictly to "${customBp.titleJa || problemText}" — zero generic placeholders!`,
+      forceReplay
+    );
+
+    if (live?.json?.visuals?.length === 3) {
+      const validThemes = new Set(['civic-paper', 'field-contrast', 'warm-town']);
+      const validTypes = new Set(['wildlife-radar', 'care-tracker', 'evacuation-command', 'field-dispatch', 'booking-board']);
+      const visuals = live.json.visuals.map((v, idx) => {
+        const fb = fallbackVisuals[idx];
+        const chosenType = validTypes.has(v.appType) ? v.appType : fb.ui.appType;
+        return {
+          id: String(v.id || fb.id),
+          nameJa: String(v.nameJa || fb.nameJa).slice(0, 26),
+          nameEn: String(v.nameEn || fb.nameEn).slice(0, 40),
+          taglineJa: String(v.taglineJa || fb.taglineJa).slice(0, 90),
+          taglineEn: String(v.taglineEn || fb.taglineEn).slice(0, 110),
+          theme: validThemes.has(v.theme) ? v.theme : fb.theme,
+          accentColor: /^#[0-9a-fA-F]{6}$/.test(String(v.accentColor || '')) ? v.accentColor : fb.accentColor,
+          previewStyle: chosenType,
+          featuresJa: Array.isArray(v.featuresJa) && v.featuresJa.length >= 2 ? v.featuresJa.slice(0, 3).map(String) : fb.featuresJa,
+          featuresEn: Array.isArray(v.featuresEn) && v.featuresEn.length >= 2 ? v.featuresEn.slice(0, 3).map(String) : fb.featuresEn,
+          ui: {
+            ...fb.ui,
+            appType: chosenType,
+            quickActionLabelJa: v.quickActionLabelJa ? String(v.quickActionLabelJa).slice(0, 32) : fb.ui.quickActionLabelJa,
+            dateTrackerField: colSlugs.has(fb.ui.dateTrackerField) ? fb.ui.dateTrackerField : dateCol,
+            highlightField: colSlugs.has(fb.ui.highlightField) ? fb.ui.highlightField : noteCol,
+          },
+        };
+      });
+      return {
+        mode: 'live',
+        provider: live.provider,
+        mascotLineJa: String(live.json.mascotLineJa || 'なるほど、現場の使い方が見えてきましたばこ！この3つのロゴと3つの画面案、どれがしっくりきますか？')
+          .replace(/ますですばこ/g, 'ますばこ')
+          .replace(/ですですばこ/g, 'ですばこ'),
+        mascotLineEn: String(live.json.mascotLineEn || 'Now I see your needs much better! Pick your favorite logo and visual concept below.'),
+        visuals,
+      };
+    }
+  }
+
+  return {
+    mode: 'replay',
+    provider: 'Replay Mode (zero-key deterministic)',
+    mascotLineJa: 'なるほど、現場の使い方が見えてきましたばこ！この3つのロゴと3つの画面案、どれがしっくりきますか？',
+    mascotLineEn: 'Now I see your needs much better! Pick your favorite logo and visual concept below.',
+    visuals: fallbackVisuals,
+  };
 }
 
 export async function generateAppLogo({
@@ -858,6 +1211,7 @@ export async function compileCivicSpec({
   answers,
   theme = 'civic-paper',
   branding = null,
+  uiOverride = null,
   brainHits = [],
   unhardenedDraft = true,
   forceReplay = false,
@@ -931,7 +1285,7 @@ export async function compileCivicSpec({
     departmentEn: customBp?.departmentEn || (isEvac ? 'Disaster & Welfare Division' : 'Public Works Division'),
     theme,
     ...(branding && typeof branding === 'object' ? { branding } : {}),
-    ...(customBp?.ui ? { ui: customBp.ui } : {}),
+    ...(uiOverride || customBp?.ui ? { ui: { ...(customBp?.ui || {}), ...(uiOverride || {}) } } : {}),
     primaryDisplayField: baseFields[0]?.slug || 'full_name',
     districtField: baseFields.find((f) => f.slug === 'district')?.slug || null,
     fields: baseFields,
