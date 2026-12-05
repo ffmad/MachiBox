@@ -207,6 +207,8 @@ async function fetchRecords() {
 
 function switchToPublic() {
   role.value = 'public';
+  pinVerified.value = false;
+  clerkPin.value = '';
   fetchRecords();
 }
 

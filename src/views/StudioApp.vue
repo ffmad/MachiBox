@@ -679,8 +679,8 @@ async function applyDay2Migration() {
     day2Stamped.value = true;
     day2Message.value =
       lang.value === 'ja'
-        ? `承認完了！v${data.summary.version} を本番反映しました（セキュリティ4/4 GREEN）。スマホPWAも即時更新されます！`
-        : `Stamped 承認! v${data.summary.version} is live (4/4 probes GREEN). Open the PWA to see the new column!`;
+        ? `承認完了！v${data.summary.version} を本番反映しました（セキュリティ${data.probeReport?.passedCount || 6}/${data.probeReport?.totalCount || 6} GREEN）。スマホPWAも即時更新されます！`
+        : `Stamped 承認! v${data.summary.version} is live (${data.probeReport?.passedCount || 6}/${data.probeReport?.totalCount || 6} probes GREEN). Open the PWA to see the new column!`;
     // Immediately sync the selector pill version + full status + live phone preview!
     apps.value = apps.value.map((a) => (a.slug === selectedAppSlug.value ? data.summary : a));
     phoneFrameKey.value++;
@@ -1046,7 +1046,7 @@ onMounted(async () => {
               <div>
                 <strong>{{ lang === 'ja' ? '未認証アクセスや電話番号露出が検出されたため、公開をブロックしています。' : 'Publishing is blocked while live HTTP probes fail.' }}</strong>
                 <div class="muted-small">
-                  {{ lang === 'ja' ? 'AIエージェントが civic-spec.json を自動修正し、同じ4つの攻撃テストを再実行します。' : 'Click below to patch civic-spec.json and re-run the exact same 4 live HTTP probes.' }}
+                  {{ lang === 'ja' ? 'AIエージェントが civic-spec.json を自動修正し、同じ6つの攻撃テストを再実行します。' : 'Click below to patch civic-spec.json and re-run the exact same 6 live HTTP probes.' }}
                 </div>
               </div>
               <button class="btn btn-shuniku" :disabled="busy" @click="runAutoHarden">

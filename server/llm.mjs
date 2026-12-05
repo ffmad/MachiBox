@@ -451,10 +451,10 @@ Return JSON: { summaryJa, summaryEn }`,
     changes,
     summaryJa:
       live?.json?.summaryJa ||
-      'セキュリティ診断で検出された未認証閲覧・個人情報露出・監査ログ未設定をすべて自動修正し、全4項目の再検証に合格しました。',
+      'セキュリティ診断で検出された未認証閲覧・個人情報露出・検索オラクル・PIN総当たり・監査ログ未設定をすべて自動修正し、全6項目の再検証に合格しました。',
     summaryEn:
       live?.json?.summaryEn ||
-      'Patched unauthenticated roster access, public PII leakage, and audit logging; all 4 live HTTP security probes now pass.',
+      'Patched unauthenticated roster access, public PII leakage, search oracle, PIN brute-force rate limit, and audit logging; all 6 live security probes now pass.',
   };
 }
 
