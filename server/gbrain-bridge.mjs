@@ -169,7 +169,19 @@ export async function getDocWithGraph(slug) {
       const client = await getClient();
       const bl = await client.getBacklinks(slug);
       const gr = await client.traverseGraph(slug, { depth: 1 });
-      pgliteBacklinks = Array.isArray(bl) ? bl : bl?.backlinks || bl?.results || null;
+      const rawArr = Array.isArray(bl) ? bl : bl?.backlinks || bl?.results || [];
+      const seen = new Set();
+      pgliteBacklinks = [];
+      for (const item of rawArr) {
+        const s = String(item.from_slug || item.slug || item.source_slug || '').replace(/\.md$/, '');
+        if (!s || seen.has(s)) continue;
+        seen.add(s);
+        pgliteBacklinks.push({
+          slug: s,
+          linkType: item.link_type || 'mentions',
+          context: item.context || '',
+        });
+      }
       pgliteGraph = gr || null;
     } catch {
       // Fallback to local backlinks cleanly
@@ -183,7 +195,7 @@ export async function getDocWithGraph(slug) {
       pgliteGraph?.edges?.length ??
       pgliteGraph?.links?.length ??
       (doc.wikilinks.length + localBacklinks.length),
-    graphEngine: pgliteBacklinks ? 'garrytan/gbrain PGLite Graph' : 'Markdown [[wikilinks]] Graph',
+    graphEngine: pgliteBacklinks?.length ? 'garrytan/gbrain PGLite Graph' : 'Markdown [[wikilinks]] Graph',
   };
 }
 

@@ -610,8 +610,9 @@ onUnmounted(() => {
 
 .pwa-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .lang-btn {
@@ -619,9 +620,10 @@ onUnmounted(() => {
   color: #fff;
   border: 1px solid rgba(255, 255, 255, 0.35);
   border-radius: 8px;
-  padding: 6px 12px;
-  font-size: 14px;
+  padding: 6px 10px;
+  font-size: 13.5px;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .lang-btn.offline-sim-on {
@@ -641,10 +643,11 @@ onUnmounted(() => {
   border: none;
   background: transparent;
   color: rgba(255, 255, 255, 0.85);
-  padding: 7px 14px;
+  padding: 6px 11px;
   border-radius: 8px;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .role-pill.active {
@@ -737,6 +740,8 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  overflow: hidden;
+  min-width: 0;
 }
 
 .record-top {
@@ -769,22 +774,32 @@ onUnmounted(() => {
 
 .field-row {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 4px 10px;
   font-size: 15px;
+  min-width: 0;
 }
 
 .field-row dt {
   color: var(--ink-muted);
   font-weight: 700;
-  flex-shrink: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
 }
 
 .field-row dd {
   margin: 0;
+  margin-left: auto;
   text-align: right;
   font-weight: 600;
-  word-break: break-word;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .pii-mini {
@@ -793,22 +808,34 @@ onUnmounted(() => {
   color: #6b5e4e;
   padding: 1px 6px;
   border-radius: 6px;
-  margin-left: 4px;
+  white-space: nowrap;
 }
 
 .masked-text {
   color: #8b7e6d;
   font-family: var(--font-mono);
   font-size: 13.5px;
+  white-space: nowrap;
 }
 
 .inline-select {
-  padding: 4px 8px;
+  padding: 6px 10px;
   border: 1.5px solid var(--indigo);
   border-radius: 8px;
   background: #f8fafc;
   font-size: 14px;
   font-weight: 700;
+  max-width: 100%;
+}
+
+@media (max-width: 520px) {
+  .pwa-title {
+    font-size: 18px;
+    line-height: 1.35;
+  }
+  .records-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .status-actions {

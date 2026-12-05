@@ -369,6 +369,51 @@ async function openBrainDoc(slug) {
   if (res.ok) activeBrainDoc.value = await res.json();
 }
 
+function renderSafeMarkdown(md) {
+  const esc = (s) =>
+    String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  const fmtInline = (line) =>
+    esc(line)
+      .replace(/`([^`]+)`/g, '<code class="md-code">$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+
+  const lines = String(md || '').split(/\r?\n/);
+  const out = [];
+  let inList = false;
+  for (const raw of lines) {
+    const line = raw.trimEnd();
+    if (/^###\s+/.test(line)) {
+      if (inList) { out.push('</ul>'); inList = false; }
+      out.push(`<h4>${fmtInline(line.replace(/^###\s+/, ''))}</h4>`);
+    } else if (/^##\s+/.test(line)) {
+      if (inList) { out.push('</ul>'); inList = false; }
+      out.push(`<h3>${fmtInline(line.replace(/^##\s+/, ''))}</h3>`);
+    } else if (/^#\s+/.test(line)) {
+      if (inList) { out.push('</ul>'); inList = false; }
+      out.push(`<h2>${fmtInline(line.replace(/^#\s+/, ''))}</h2>`);
+    } else if (/^>\s?/.test(line)) {
+      if (inList) { out.push('</ul>'); inList = false; }
+      out.push(`<blockquote>${fmtInline(line.replace(/^>\s?/, ''))}</blockquote>`);
+    } else if (/^[-*]\s+/.test(line)) {
+      if (!inList) { out.push('<ul>'); inList = true; }
+      out.push(`<li>${fmtInline(line.replace(/^[-*]\s+/, ''))}</li>`);
+    } else if (line.trim() === '---') {
+      if (inList) { out.push('</ul>'); inList = false; }
+      out.push('<hr />');
+    } else if (line.trim() === '') {
+      if (inList) { out.push('</ul>'); inList = false; }
+    } else {
+      if (inList) { out.push('</ul>'); inList = false; }
+      out.push(`<p>${fmtInline(line)}</p>`);
+    }
+  }
+  if (inList) out.push('</ul>');
+  return out.join('\n');
+}
+
 async function loadSampleExcel(sampleId) {
   busy.value = true;
   errorBanner.value = '';
@@ -1276,9 +1321,9 @@ onMounted(async () => {
             <!-- Markdown Reader Modal with Live GBrain Graph Traversal -->
             <div v-if="activeBrainDoc" class="modal-backdrop" @click.self="activeBrainDoc = null">
               <div class="card modal-doc">
-                <div class="stage-header-row">
-                  <h3>{{ activeBrainDoc.title }}</h3>
-                  <button class="btn btn-outline btn-sm" @click="activeBrainDoc = null">✕</button>
+                <div class="modal-doc-head">
+                  <h3 class="modal-doc-title">{{ activeBrainDoc.title }}</h3>
+                  <button class="btn btn-outline btn-sm close-x-btn" @click="activeBrainDoc = null">✕</button>
                 </div>
                 <div class="mono muted-small">
                   brain/{{ activeBrainDoc.path }} · {{ activeBrainDoc.graphEngine }} ({{ activeBrainDoc.graphEdgeCount }} edges)
@@ -1298,16 +1343,16 @@ onMounted(async () => {
                   <div v-if="activeBrainDoc.backlinks?.length" class="graph-row">
                     <strong>↙ Incoming Backlinks ({{ activeBrainDoc.backlinks.length }}):</strong>
                     <button
-                      v-for="bl in activeBrainDoc.backlinks.slice(0, 8)"
-                      :key="bl.slug || bl.source_slug"
+                      v-for="bl in activeBrainDoc.backlinks.slice(0, 10)"
+                      :key="bl.slug"
                       class="cite-chip clickable-chip"
-                      @click="openBrainDoc((bl.slug || bl.source_slug || '').replace(/\.md$/, ''))"
+                      @click="openBrainDoc(bl.slug)"
                     >
-                      [[{{ (bl.slug || bl.source_slug || '').replace(/\.md$/, '') }}]]
+                      [[{{ bl.slug }}]]
                     </button>
                   </div>
                 </div>
-                <pre class="md-pre">{{ activeBrainDoc.body }}</pre>
+                <div class="md-rendered" v-html="renderSafeMarkdown(activeBrainDoc.body)" />
               </div>
             </div>
           </section>
@@ -2425,9 +2470,70 @@ onMounted(async () => {
 
 .modal-doc {
   width: 100%;
-  max-width: 760px;
+  max-width: 780px;
   max-height: 86vh;
   overflow-y: auto;
+}
+
+.modal-doc-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.modal-doc-title {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.35;
+  color: var(--indigo);
+}
+
+.close-x-btn {
+  flex-shrink: 0;
+}
+
+.md-rendered {
+  font-size: 15px;
+  line-height: 1.7;
+  background: #faf8f4;
+  padding: 16px 20px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  margin-top: 10px;
+}
+
+.md-rendered :deep(h2),
+.md-rendered :deep(h3),
+.md-rendered :deep(h4) {
+  color: var(--indigo);
+  margin: 14px 0 6px;
+}
+
+.md-rendered :deep(p) {
+  margin: 6px 0;
+}
+
+.md-rendered :deep(blockquote) {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-left: 3.5px solid var(--indigo);
+  background: #f0f4fa;
+  border-radius: 0 8px 8px 0;
+}
+
+.md-rendered :deep(ul) {
+  margin: 6px 0 10px;
+  padding-left: 20px;
+}
+
+.md-rendered :deep(.md-code) {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  background: #e9eef7;
+  padding: 1px 5px;
+  border-radius: 4px;
 }
 
 .modal-settings {
