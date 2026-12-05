@@ -1519,8 +1519,8 @@ export function createServer(options = {}) {
   return server;
 }
 
-// Start directly when executed as main entry point
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Start directly when executed as main entry point (or launched via PM2 fork wrapper)
+if (import.meta.url === `file://${process.argv[1]}` || process.env.pm_id !== undefined) {
   const seeded = ensureSakuragawaTownSeeded();
   if (seeded.length > 0) {
     console.log(`[MachiBox] Seeded Niseko Town (ニセコ町) SQLite apps: ${seeded.join(', ')}`);
