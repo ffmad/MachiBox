@@ -30,6 +30,96 @@ export function hashPin(pin) {
   return crypto.createHash('sha256').update(`machibox_pin_v1:${String(pin ?? '')}`).digest('hex');
 }
 
+export function inferDefaultUiConfig(spec = {}) {
+  const slug = String(spec.slug || '');
+  const title = `${spec.titleJa || ''} ${spec.titleEn || ''}`;
+  const fields = Array.isArray(spec.fields) ? spec.fields : [];
+  const statusField = fields.find((f) => f.slug === 'evacuation_status' || f.slug === 'status');
+  const statusOpts = statusField?.options || [];
+  const birthField = fields.find((f) => f.pii === 'birthdate' || /birth|生年月日/i.test(`${f.slug} ${f.label}`));
+  const dateField = fields.find((f) => f.type === 'date' && f.slug !== birthField?.slug);
+  const medicalField = fields.find((f) => f.pii === 'sensitive_health' || /医療|介護|配慮|支援内容|medical|care/i.test(`${f.slug} ${f.label}`));
+  const noteField = fields.find((f) => /plant|issue|next_slot|detail|note|memo|植栽|状況|予定|メモ/i.test(`${f.slug} ${f.label}`));
+  const completedStatus = statusOpts.find((o) => /完了|済|予約可|安全確認/.test(o)) || statusOpts[2] || statusOpts[0] || '';
+  const urgentStatus = statusOpts.find((o) => /緊急|乾燥|枯れ|要警戒|要確認|不在/.test(o)) || null;
+
+  if (birthField || /evac|hinan|避難|要支援/i.test(`${slug} ${title}`)) {
+    return {
+      appType: 'evacuation-command',
+      heroSubtitleJa: '地区別の避難進捗と75歳以上の高齢者をひと目で把握',
+      heroSubtitleEn: 'District triage progress & senior cohort visibility',
+      primaryUnitJa: '名',
+      dateTrackerField: null,
+      dateTrackerLabelJa: '',
+      overdueDays: 2,
+      ageThreshold: 75,
+      completedStatus: completedStatus || '避難完了',
+      urgentStatus: urgentStatus || '要緊急支援',
+      quickActionLabelJa: '避難完了にする',
+      quickActionLabelEn: 'Mark Evacuated',
+      highlightField: medicalField?.slug || noteField?.slug || null,
+      showDistrictBoard: true,
+    };
+  }
+  if (/water|plant|park|flower|花|水やり|植栽|公園|見守|配食/i.test(`${slug} ${title}`) || dateField) {
+    const isWater = /water|plant|flower|花|水やり|植栽|公園/i.test(`${slug} ${title}`);
+    return {
+      appType: 'care-tracker',
+      heroSubtitleJa: isWater
+        ? '公園・花壇ごとの最終水やり日と乾き具合を1タップ記録'
+        : '地区ごとの最新実施日と経過日数をひと目で管理',
+      heroSubtitleEn: isWater
+        ? 'Track park beds, last watered date & 1-tap watering log'
+        : 'Track last check-in dates, overdue items & 1-tap updates',
+      primaryUnitJa: isWater ? '箇所' : '件',
+      dateTrackerField: dateField?.slug || null,
+      dateTrackerLabelJa: dateField?.label || (isWater ? '最終水やり' : '最終記録'),
+      overdueDays: 2,
+      ageThreshold: 75,
+      completedStatus: completedStatus || (isWater ? '本日水やり済' : '完了'),
+      urgentStatus,
+      quickActionLabelJa: isWater ? '💧 今すぐ水やり完了を記録' : '✓ 本日の対応完了を記録',
+      quickActionLabelEn: isWater ? '💧 Log Watering Now' : '✓ Log Check-in Today',
+      highlightField: noteField?.slug || null,
+      showDistrictBoard: true,
+    };
+  }
+  if (/facilit|hall|car|vehicle|公民館|公用車|予約|センター/i.test(`${slug} ${title}`)) {
+    return {
+      appType: 'booking-board',
+      heroSubtitleJa: '施設・公用車の空き状況と直近の予定をリアルタイム確認',
+      heroSubtitleEn: 'Live availability & upcoming bookings for halls and vehicles',
+      primaryUnitJa: '施設',
+      dateTrackerField: null,
+      dateTrackerLabelJa: '',
+      overdueDays: 2,
+      ageThreshold: 75,
+      completedStatus: completedStatus || '予約可',
+      urgentStatus: null,
+      quickActionLabelJa: '予約可 / 利用中を切替',
+      quickActionLabelEn: 'Toggle Availability',
+      highlightField: noteField?.slug || null,
+      showDistrictBoard: true,
+    };
+  }
+  return {
+    appType: 'field-dispatch',
+    heroSubtitleJa: '現場の写真と地区別の進捗をリアルタイム共有',
+    heroSubtitleEn: 'Field photos, map pins & live neighborhood dispatch status',
+    primaryUnitJa: '件',
+    dateTrackerField: dateField?.slug || null,
+    dateTrackerLabelJa: dateField?.label || '確認日',
+    overdueDays: 3,
+    ageThreshold: 75,
+    completedStatus: completedStatus || '対応完了',
+    urgentStatus,
+    quickActionLabelJa: '対応完了にする',
+    quickActionLabelEn: 'Mark Resolved',
+    highlightField: noteField?.slug || null,
+    showDistrictBoard: true,
+  };
+}
+
 /**
  * Strips sensitive fields (such as clerkPin) from civic-spec before ANY HTTP response!
  */
@@ -42,6 +132,10 @@ export function sanitizeSpecForClient(spec) {
   clone.branding = {
     ...defaultBrandingForApp(clone.slug, `${clone.titleJa || ''} ${clone.titleEn || ''}`),
     ...(clone.branding || {}),
+  };
+  clone.ui = {
+    ...inferDefaultUiConfig(clone),
+    ...(clone.ui || {}),
   };
   return clone;
 }
@@ -377,11 +471,18 @@ export function updateAppBranding(slug, patch = {}, actorName = '担当職員') 
 
   let logoUrl = current.logoUrl;
   if (typeof patch.logoBase64 === 'string' && patch.logoBase64.trim()) {
-    const m = patch.logoBase64.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i);
-    if (!m) throw new Error('Only PNG, JPEG, or WebP logo images are supported');
-    const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
+    const m = patch.logoBase64.match(/^data:image\/(png|jpeg|jpg|webp|svg\+xml);base64,(.+)$/i);
+    if (!m) throw new Error('Only PNG, JPEG, WebP, or safe SVG logo images are supported');
+    const rawMime = m[1].toLowerCase();
+    const ext = rawMime === 'jpeg' ? 'jpg' : rawMime === 'svg+xml' ? 'svg' : rawMime;
     const buf = Buffer.from(m[2], 'base64');
-    if (buf.length > 1024 * 1024) throw new Error('Logo image must be under 1MB');
+    if (buf.length > 3 * 1024 * 1024) throw new Error('Logo image must be under 3MB');
+    if (ext === 'svg') {
+      const svgText = buf.toString('utf8');
+      if (/<script|\bon[a-z]+\s*=|javascript:|<foreignObject|<iframe/i.test(svgText)) {
+        throw new Error('Unsafe SVG logo rejected');
+      }
+    }
     for (const oldExt of ['png', 'jpg', 'jpeg', 'webp', 'svg']) {
       const oldP = path.join(appDir(slug), `logo.${oldExt}`);
       if (fs.existsSync(oldP)) fs.unlinkSync(oldP);
@@ -457,6 +558,151 @@ function formatActorName(authenticatedUser, fallback = 'clerk-pin') {
   return authenticatedUser.nameJa || authenticatedUser.email || fallback;
 }
 
+function calcAgeFromIso(isoStr) {
+  const m = String(isoStr || '').trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (!m) return null;
+  const now = new Date();
+  let age = now.getFullYear() - Number(m[1]);
+  const monthDiff = now.getMonth() + 1 - Number(m[2]);
+  if (monthDiff < 0 || (monthDiff === 0 && now.getDate() < Number(m[3]))) age--;
+  return age >= 0 && age <= 125 ? age : null;
+}
+
+function calcDaysSinceIso(isoStr) {
+  const m = String(isoStr || '').trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (!m) return null;
+  const target = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const now = new Date();
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.max(0, Math.round((todayUtc - target) / 86400000));
+}
+
+/**
+ * Privacy-preserving aggregate analytics computed over prod.sqlite rows.
+ * Safe to return in BOTH Public Masked and Staff views (zero individual PII ever exposed!).
+ */
+function computeAppAnalytics(spec, allRows = []) {
+  const ui = { ...inferDefaultUiConfig(spec), ...(spec.ui || {}) };
+  const fields = spec.fields || [];
+  const statusField = fields.find((f) => f.slug === 'evacuation_status' || f.slug === 'status');
+  const birthField = fields.find((f) => f.pii === 'birthdate' || /birth|生年月日/i.test(`${f.slug} ${f.label}`));
+  const dateFieldSlug = ui.dateTrackerField && fields.some((f) => f.slug === ui.dateTrackerField)
+    ? ui.dateTrackerField
+    : fields.find((f) => f.type === 'date' && f.slug !== birthField?.slug)?.slug || null;
+  const dateFieldObj = dateFieldSlug ? fields.find((f) => f.slug === dateFieldSlug) : null;
+  const districtSlug = spec.districtField;
+  const overdueDays = Number(ui.overdueDays || 2);
+  const ageThreshold = Number(ui.ageThreshold || 75);
+
+  const isCompleted = (s) =>
+    !/受付済/.test(s) &&
+    ((ui.completedStatus && s === ui.completedStatus) || /完了|水やり済|実施済|確認済|予約可|安全確認/.test(s));
+  const isUrgent = (s) => (ui.urgentStatus && s === ui.urgentStatus) || /緊急|乾燥|枯れ|要警戒|要確認|不在|体調/.test(s);
+  const isInProgress = (s) => /向かい|中|パトロール|利用中/.test(s);
+
+  let completedCount = 0;
+  let urgentCount = 0;
+  let inProgressCount = 0;
+  let over65 = 0;
+  let over75 = 0;
+  let over85 = 0;
+  let overThreshold = 0;
+  let ageSum = 0;
+  let ageCount = 0;
+  let todayCount = 0;
+  let overdueCount = 0;
+  let maxDaysAgo = 0;
+  const statusCounts = {};
+  const districtMap = new Map();
+
+  for (const r of allRows) {
+    const st = statusField ? String(r[statusField.slug] || '') : '';
+    if (st) statusCounts[st] = (statusCounts[st] || 0) + 1;
+    const comp = isCompleted(st);
+    const urg = isUrgent(st);
+    const prog = !comp && !urg && isInProgress(st);
+    if (comp) completedCount++;
+    if (urg) urgentCount++;
+    if (prog) inProgressCount++;
+
+    let age = null;
+    if (birthField) {
+      age = calcAgeFromIso(r[birthField.slug]);
+      if (age !== null) {
+        ageSum += age;
+        ageCount++;
+        if (age >= 65) over65++;
+        if (age >= 75) over75++;
+        if (age >= 85) over85++;
+        if (age >= ageThreshold) overThreshold++;
+      }
+    }
+
+    let isOverdue = false;
+    if (dateFieldSlug) {
+      const days = calcDaysSinceIso(r[dateFieldSlug]);
+      if (days === 0) todayCount++;
+      if (days === null || days >= overdueDays) {
+        isOverdue = true;
+        overdueCount++;
+      }
+      if (days !== null && days > maxDaysAgo) maxDaysAgo = days;
+    }
+
+    if (districtSlug && r[districtSlug]) {
+      const dName = String(r[districtSlug]);
+      if (!districtMap.has(dName)) {
+        districtMap.set(dName, { district: dName, total: 0, completed: 0, inProgress: 0, urgent: 0, over65: 0, over75: 0, over85: 0, overdueCount: 0 });
+      }
+      const entry = districtMap.get(dName);
+      entry.total++;
+      if (comp) entry.completed++;
+      if (prog) entry.inProgress++;
+      if (urg) entry.urgent++;
+      if (age !== null) {
+        if (age >= 65) entry.over65++;
+        if (age >= 75) entry.over75++;
+        if (age >= 85) entry.over85++;
+      }
+      if (isOverdue) entry.overdueCount++;
+    }
+  }
+
+  const total = allRows.length;
+  const districtBreakdown = [...districtMap.values()].map((d) => ({
+    ...d,
+    pct: d.total > 0 ? Math.round((d.completed / d.total) * 100) : 0,
+  }));
+
+  return {
+    total,
+    completedCount,
+    completionPct: total > 0 ? Math.round((completedCount / total) * 100) : 0,
+    inProgressCount,
+    urgentCount,
+    statusCounts,
+    ageStats: {
+      hasAgeData: Boolean(birthField && ageCount > 0),
+      threshold: ageThreshold,
+      over65,
+      over75,
+      over85,
+      overThreshold,
+      avgAge: ageCount > 0 ? Math.round(ageSum / ageCount) : null,
+    },
+    dateStats: {
+      hasDateTracker: Boolean(dateFieldSlug),
+      dateField: dateFieldSlug,
+      dateLabel: dateFieldObj?.label || ui.dateTrackerLabelJa || '最終記録',
+      overdueDays,
+      todayCount,
+      overdueCount,
+      maxDaysAgo,
+    },
+    districtBreakdown,
+  };
+}
+
 /**
  * Query records with strict Ringi staging gate, unified Staff Session OR PIN hash verification,
  * and zero-oracle public search (public `?search=` searches ONLY `publicVisibility === 'public'` columns!).
@@ -483,6 +729,9 @@ export function queryRecords(slug, { role = 'public', pin = '', search = '', dis
 
   const db = openDb(dbPath(slug));
   try {
+    const allRowsForAnalytics = db.prepare('SELECT * FROM records ORDER BY id DESC').all();
+    const analytics = computeAppAnalytics(spec, allRowsForAnalytics);
+
     const fieldSlugs = spec.fields.map((f) => ensureSafeIdentifier(f.slug));
     // Anti-Search-Oracle: when role === 'public' and maskPiiInPublic is ON, ONLY search truly public columns!
     const searchableSlugs =
@@ -499,7 +748,7 @@ export function queryRecords(slug, { role = 'public', pin = '', search = '', dis
     }
     if (search) {
       if (searchableSlugs.length === 0) {
-        return { status: 200, spec: sanitizeSpecForClient(spec), records: [], total: 0 };
+        return { status: 200, spec: sanitizeSpecForClient(spec), records: [], total: 0, analytics };
       }
       const likeExprs = searchableSlugs.map((c) => `${c} LIKE ?`).join(' OR ');
       whereClauses.push(`(${likeExprs})`);
@@ -507,7 +756,7 @@ export function queryRecords(slug, { role = 'public', pin = '', search = '', dis
     }
 
     const whereSql = whereClauses.length ? `WHERE ${whereClauses.join(' AND ')}` : '';
-    const rows = db.prepare(`SELECT * FROM records ${whereSql} ORDER BY id DESC`).all(...params);
+    const rows = whereSql ? db.prepare(`SELECT * FROM records ${whereSql} ORDER BY id DESC`).all(...params) : allRowsForAnalytics;
 
     if (spec.security.enableAuditLog) {
       appendAudit(
@@ -534,6 +783,7 @@ export function queryRecords(slug, { role = 'public', pin = '', search = '', dis
       spec: sanitizeSpecForClient(spec),
       records: outputRows,
       total: outputRows.length,
+      analytics,
     };
   } finally {
     db.close();

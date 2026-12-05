@@ -144,6 +144,8 @@ const selectedTheme = ref('civic-paper');
 const draftLogoUrl = ref('/app-icons/watering.png');
 const draftLogoBase64 = ref('');
 const draftAccentColor = ref('#1F6448');
+const generatingLogo = ref(false);
+const logoAiSource = ref('');
 
 // Step 3 safety check & Ringi
 const provisioned = ref(null);
@@ -646,6 +648,63 @@ function resetWizard() {
   draftLogoBase64.value = '';
 }
 
+async function generateAiLogo(target = 'draft') {
+  generatingLogo.value = true;
+  logoAiSource.value = '';
+  try {
+    const isEdit = target === 'edit';
+    const titleJa = isEdit
+      ? (managedDetail.value?.spec?.titleJa || '')
+      : (ideateDraft.value?.titleJa || attachedFile.value?.sampleMeta?.titleJa || promptText.value.slice(0, 40));
+    const titleEn = isEdit
+      ? (managedDetail.value?.spec?.titleEn || '')
+      : (ideateDraft.value?.titleEn || attachedFile.value?.sampleMeta?.titleEn || '');
+    const departmentJa = isEdit
+      ? (managedDetail.value?.spec?.departmentJa || '')
+      : (ideateDraft.value?.departmentJa || '');
+    const accentColor = isEdit ? editBranding.value.accentColor : draftAccentColor.value;
+    const appType = isEdit
+      ? (managedDetail.value?.spec?.ui?.appType || 'care-tracker')
+      : (ideateDraft.value?.ui?.appType || 'care-tracker');
+
+    const res = await api('/api/factory/generate-logo', {
+      method: 'POST',
+      body: JSON.stringify({
+        titleJa,
+        titleEn,
+        departmentJa,
+        problemText: isEdit ? `${titleJa} ${departmentJa}` : promptText.value,
+        accentColor,
+        appType,
+      }),
+    });
+    if (res.logoBase64) {
+      if (isEdit) {
+        editBranding.value = { ...editBranding.value, logoBase64: res.logoBase64, logoUrl: res.logoBase64 };
+      } else {
+        draftLogoBase64.value = res.logoBase64;
+        draftLogoUrl.value = res.logoBase64;
+      }
+      logoAiSource.value = res.mode === 'live'
+        ? (lang.value === 'ja' ? 'AI生成ロゴ' : 'AI Generated Logo')
+        : (lang.value === 'ja' ? '自動デザインSVG' : 'Generated Emblem');
+    }
+  } catch (err) {
+    errorBanner.value = err.message;
+  } finally {
+    generatingLogo.value = false;
+  }
+}
+
+function appTypeBadgeLabel(ui) {
+  const ja = lang.value === 'ja';
+  const t = ui?.appType || 'care-tracker';
+  if (t === 'evacuation-command') return ja ? '避難・年齢コマンド画面' : 'Evacuation & Senior Command';
+  if (t === 'care-tracker') return ja ? '巡回・経過日数ケア画面' : 'Care & Freshness Tracker';
+  if (t === 'booking-board') return ja ? '施設・車両予約ボード' : 'Resource Booking Board';
+  return ja ? '現場写真・地図ディスパッチ' : 'Field Dispatch & Map';
+}
+
 function handleLogoUpload(ev, target = 'draft') {
   const file = ev.target?.files?.[0];
   if (!file) return;
@@ -779,6 +838,8 @@ async function proceedFromComposer() {
       questionsData.value = data;
       initQuestionAnswers(data.questions || []);
       step.value = 2;
+      // Automatically craft a unique AI app logo in the background while user reviews Step 2
+      generateAiLogo('draft');
     } else {
       busyLabel.value = lang.value === 'ja' ? 'まちばこがアプリのたたき台を設計しています…' : 'Machibako is sketching your town app…';
       const data = await api('/api/factory/ideate', {
@@ -792,6 +853,8 @@ async function proceedFromComposer() {
       };
       initQuestionAnswers(data.questions || []);
       step.value = 2;
+      // Automatically generate a bespoke AI logo tailored specifically to this new app!
+      generateAiLogo('draft');
     }
   } catch (err) {
     errorBanner.value = err.message;
@@ -1185,7 +1248,7 @@ function friendlyAuditDetail(item) {
 
 function statusPillTone(label) {
   if (/緊急|枯れ|乾燥|警戒|要確認/.test(label)) return 'danger';
-  if (/完了|済|予約可/.test(label)) return 'success';
+  if (!/受付済/.test(label) && /完了|済|予約可/.test(label)) return 'success';
   if (/中/.test(label)) return 'warn';
   return '';
 }
@@ -1500,6 +1563,20 @@ onMounted(async () => {
               </span>
             </div>
 
+            <!-- Generated Purpose-Built UI Architecture Strip -->
+            <div v-if="ideateDraft?.ui" class="ui-blueprint-strip">
+              <span class="ui-bp-badge">{{ appTypeBadgeLabel(ideateDraft.ui) }}</span>
+              <span v-if="ideateDraft.ui.dateTrackerField" class="ui-bp-chip">
+                {{ lang === 'ja' ? `経過日数メーター（${ideateDraft.ui.dateTrackerLabelJa || '最終日'}）` : 'Days-elapsed care meter' }}
+              </span>
+              <span v-if="ideateDraft.ui.showDistrictBoard !== false" class="ui-bp-chip">
+                {{ lang === 'ja' ? '地区別進捗ボード' : 'Neighborhood progress board' }}
+              </span>
+              <span v-if="ideateDraft.ui.quickActionLabelJa" class="ui-bp-chip">
+                {{ lang === 'ja' ? `1タップ「${ideateDraft.ui.quickActionLabelJa}」` : `1-tap "${ideateDraft.ui.quickActionLabelEn || 'Log'}"` }}
+              </span>
+            </div>
+
             <div class="clean-table-wrap">
               <table class="clean-table">
                 <thead>
@@ -1572,7 +1649,24 @@ onMounted(async () => {
             </div>
 
             <div class="design-block">
-              <span class="design-label">{{ lang === 'ja' ? 'アプリアイコン' : 'App Logo' }}</span>
+              <div class="design-label-row">
+                <span class="design-label" style="margin-bottom: 0">{{ lang === 'ja' ? 'アプリアイコン' : 'App Logo' }}</span>
+                <div class="ai-logo-actions">
+                  <span v-if="logoAiSource" class="quiet-pill success">{{ logoAiSource }}</span>
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm ai-logo-btn"
+                    :disabled="generatingLogo"
+                    @click="generateAiLogo('draft')"
+                  >
+                    {{ generatingLogo
+                      ? (lang === 'ja' ? 'AIが専用ロゴを描画中…' : 'Generating custom logo…')
+                      : (draftLogoBase64
+                        ? (lang === 'ja' ? '✨ 専用ロゴを描き直す' : '✨ Regenerate AI Logo')
+                        : (lang === 'ja' ? '✨ AIで専用ロゴを生成' : '✨ Generate AI Logo')) }}
+                  </button>
+                </div>
+              </div>
               <div class="logo-picker-row">
                 <button
                   v-for="lg in APP_LOGO_PRESETS"
@@ -1930,8 +2024,24 @@ onMounted(async () => {
 
                 <!-- Per-App Logo & Design Editor -->
                 <div v-if="showDesignEditor" class="inline-design-panel">
-                  <div class="design-block">
-                    <span class="design-label">{{ lang === 'ja' ? 'アプリアイコン' : 'App Logo' }}</span>
+                  <div class="design-block" style="margin-top: 0">
+                    <div class="design-label-row">
+                      <span class="design-label" style="margin-bottom: 0">{{ lang === 'ja' ? 'アプリアイコン' : 'App Logo' }}</span>
+                      <button
+                        type="button"
+                        class="btn btn-secondary btn-sm ai-logo-btn"
+                        :disabled="generatingLogo"
+                        @click="generateAiLogo('edit')"
+                      >
+                        {{ generatingLogo
+                          ? (lang === 'ja' ? 'AIが専用ロゴを描画中…' : 'Generating…')
+                          : (lang === 'ja' ? '✨ AIで専用ロゴを生成' : '✨ Generate AI Logo') }}
+                      </button>
+                    </div>
+                    <div v-if="editBranding.logoBase64" class="ai-edit-preview">
+                      <img :src="editBranding.logoBase64" alt="Generated Logo" class="preview-logo-img" />
+                      <span>{{ lang === 'ja' ? '新しい専用ロゴが生成されました。「ロゴと配色を保存」で反映されます。' : 'New custom logo ready — click Save Logo & Design to apply.' }}</span>
+                    </div>
                     <div class="logo-picker-row">
                       <button
                         v-for="lg in APP_LOGO_PRESETS"
@@ -3886,6 +3996,66 @@ onMounted(async () => {
 }
 .preset-chip span { font-size: 11.5px; color: var(--text-muted); }
 .preset-chip.active { border-color: var(--brand); background: var(--brand-tint); color: var(--brand); }
+
+.ui-blueprint-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--brand-tint);
+  border: 1px solid var(--brand-border);
+}
+.ui-bp-badge {
+  font-size: 12px;
+  font-weight: 700;
+  color: #ffffff;
+  background: var(--brand);
+  padding: 2px 10px;
+  border-radius: 99px;
+}
+.ui-bp-chip {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--brand);
+  background: var(--surface);
+  border: 1px solid var(--brand-border);
+  padding: 2px 9px;
+  border-radius: 99px;
+}
+.design-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ai-logo-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ai-logo-btn {
+  border-color: var(--brand-border);
+  color: var(--brand);
+  background: var(--brand-tint);
+}
+.ai-edit-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: var(--success-tint);
+  border: 1px solid var(--success-border);
+  font-size: 12.5px;
+  color: var(--success);
+  font-weight: 600;
+}
 
 @media (max-width: 920px) {
   .town-place-grid { grid-template-columns: 1fr; }

@@ -123,6 +123,11 @@ try {
   const pubRes = await get(`/api/apps/${slug}/public/records`);
   assert.equal(pubRes.status, 200);
   assert.ok(!pubRes.text.includes('clerkPin'), 'Public API MUST NEVER return clerkPin');
+  // Verify real analytics (75+ age cohort & district breakdown) work even in Public Masked mode without leaking birthdates!
+  assert.equal(pubRes.data.analytics?.ageStats?.hasAgeData, true, 'Evacuation roster analytics must compute live age cohort stats');
+  assert.ok(pubRes.data.analytics?.ageStats?.over75 > 0, 'Evacuation roster must report count of residents over age 75');
+  assert.ok(pubRes.data.analytics?.districtBreakdown?.length >= 4, 'Evacuation roster must include per-quartier breakdown');
+  assert.equal(pubRes.data.spec?.ui?.appType, 'evacuation-command', 'Evacuation roster must compile evacuation-command UI blueprint');
   const oracleRes = await get(`/api/apps/${slug}/public/records?search=${encodeURIComponent('人工透析')}`);
   assert.equal(oracleRes.data.records.length, 0, 'Public search oracle on clerk_only field must return 0 rows');
   const queryPinRejected = await get(`/api/apps/${slug}/clerk/records?pin=2026`);
@@ -226,6 +231,19 @@ try {
   const plantPub = await get(`/api/apps/${plantSlug}/public/records`);
   assert.equal(plantPub.status, 200);
   assert.ok(plantPub.data.records.length >= 4);
+  assert.equal(plantPub.data.spec?.ui?.appType, 'care-tracker', 'Park watering app must compile bespoke care-tracker UI');
+  assert.equal(plantPub.data.analytics?.dateStats?.hasDateTracker, true, 'Park watering app must track last-watered dates');
+  assert.ok(plantPub.data.analytics?.dateStats?.overdueCount > 0, 'Park watering analytics must flag overdue parks');
+
+  // Verify real on-demand AI logo generator endpoint (returns valid image data URL!)
+  const logoGen = await post('/api/factory/generate-logo', {
+    titleJa: 'ニセコ町 花壇・公園の水やり当番',
+    titleEn: 'Niseko Plant & Park Watering',
+    accentColor: '#1F6448',
+    appType: 'care-tracker',
+  });
+  assert.equal(logoGen.status, 200);
+  assert.ok(/^data:image\/(png|jpeg|jpg|webp|svg\+xml);base64,/.test(logoGen.data.logoBase64 || ''), 'Logo generator must return valid base64 image');
 
   // Verify /detail and /qr PNG endpoints work cleanly (zero SPA HTML fallback!)
   const detRes = await get(`/api/apps/${plantSlug}/detail`);

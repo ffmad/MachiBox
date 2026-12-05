@@ -178,9 +178,82 @@ async function tryLiveLLM(prompt, forceReplay = false) {
 }
 
 /**
+ * Real On-Demand Bespoke AI App Logo Generator (`POST /api/factory/generate-logo`).
+ * Uses Gemini Image Generation (`gemini-3.1-flash-lite-image` ~3s, fallback `gemini-2.5-flash-image`)
+ * sending ONLY the anonymized app title & theme color (zero resident rows!).
+ * Falls back to a clean, zero-script civic SVG emblem in zero-key Replay Mode.
+ */
+function buildReplaySvgLogo({ titleJa = '', accentColor = '#1F6448', appType = 'care-tracker' }) {
+  const accent = /^#[0-9a-fA-F]{6}$/.test(String(accentColor || '')) ? accentColor : '#1F6448';
+  let glyph = `<path d="M96 52c-22 24-34 44-34 62a34 34 0 0 0 68 0c0-18-12-38-34-62z" fill="${accent}"/><path d="M96 76v56M96 102l16-12" stroke="#FAF8F2" stroke-width="6" stroke-linecap="round"/>`;
+  if (appType === 'evacuation-command' || /避難|防災|見守/.test(titleJa)) {
+    glyph = `<path d="M96 42l48 20v36c0 30-20 52-48 62-28-10-48-32-48-62V62l48-20z" fill="${accent}"/><path d="M96 76v42M75 97h42" stroke="#FAF8F2" stroke-width="10" stroke-linecap="round"/>`;
+  } else if (appType === 'booking-board' || /公民館|公用車|施設|予約/.test(titleJa)) {
+    glyph = `<path d="M46 94L96 50l50 44v54H46V94z" fill="${accent}"/><rect x="80" y="106" width="32" height="42" rx="6" fill="#FAF8F2"/>`;
+  } else if (appType === 'field-dispatch' || /道路|街灯|除雪|クマ/.test(titleJa)) {
+    glyph = `<circle cx="96" cy="86" r="34" fill="${accent}"/><path d="M96 120v34M76 154h40" stroke="${accent}" stroke-width="10" stroke-linecap="round"/><circle cx="96" cy="86" r="13" fill="#FAF8F2"/>`;
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192"><rect width="192" height="192" rx="44" fill="#F5F2EA"/><rect x="10" y="10" width="172" height="172" rx="36" fill="none" stroke="${accent}" stroke-opacity="0.22" stroke-width="4"/>${glyph}</svg>`;
+  return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+}
+
+export async function generateAppLogo({
+  titleJa = '',
+  titleEn = '',
+  departmentJa = '',
+  problemText = '',
+  accentColor = '#1F6448',
+  appType = 'care-tracker',
+  forceReplay = false,
+} = {}) {
+  const safePrompt = scrubPromptPii(`${titleEn} ${titleJa} ${problemText}`, 180);
+  const accent = /^#[0-9a-fA-F]{6}$/.test(String(accentColor || '')) ? accentColor : '#1F6448';
+  const key = getKey('GEMINI_API_KEY');
+
+  if (!forceReplay && key) {
+    const models = ['gemini-3.1-flash-lite-image', 'gemini-2.5-flash-image'];
+    const prompt = `Minimalist flat modern Japanese municipal mobile app icon on a clean soft warm-cream (#F5F2EA) square background. Single centered iconic symbol representing this local town service: "${safePrompt}" (${departmentJa || 'Town Hall'}). Primary color ${accent} with subtle warm neutral accents. Crisp friendly civic design inspired by Japanese signage and stationery, centered composition, generous padding, strictly NO text, NO letters, NO numbers, NO watermark.`;
+    for (const model of models) {
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { responseModalities: ['IMAGE'] },
+          }),
+          signal: AbortSignal.timeout(22000),
+        });
+        if (!res.ok) continue;
+        const data = await res.json();
+        const part = data?.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
+        if (part?.inlineData?.data) {
+          const mime = part.inlineData.mimeType || 'image/jpeg';
+          lastUsedProvider = `gemini (${model})`;
+          llmSchemaHeaderCalls++;
+          return {
+            mode: 'live',
+            provider: `gemini (${model})`,
+            logoBase64: `data:${mime};base64,${part.inlineData.data}`,
+          };
+        }
+      } catch (err) {
+        console.warn(`[MachiBox Logo] ${model} fallback:`, err.message);
+      }
+    }
+  }
+
+  return {
+    mode: 'replay',
+    provider: 'Replay SVG Emblem (local)',
+    logoBase64: buildReplaySvgLogo({ titleJa, accentColor: accent, appType }),
+  };
+}
+
+/**
  * Prompt-Only Ideation ("I need something to water my city's plants" — ZERO Excel required!):
- * Generates a realistic municipal schema + 6 synthetic starter rows + 3 plain questions
- * directly from a plain-language goal + GBrain municipal playbooks.
+ * Generates a realistic domain-specific municipal app UI blueprint + schema + 6 synthetic starter rows + 3 plain questions.
  */
 export async function ideateAppFromPrompt({ problemText, brainHits = [], town = null, forceReplay = false }) {
   const text = scrubPromptPii(problemText, 500);
@@ -203,24 +276,45 @@ Their plain request: "${text}"
 Real town districts: ${dList.join(' / ')}
 Relevant municipal context from town knowledge base: ${JSON.stringify((brainHits || []).slice(0, 3).map((b) => ({ title: b.title, category: b.category })))}
 
-Design a practical starter table schema (5-6 clean columns, ASCII lowercase snake_case slugs starting with a letter) + 6 realistic synthetic Japanese starter rows dated in Dec 2026 (NEVER 2023!) + 3 concrete operational setup questions (zero jargon like SQL/API/LLM/PWA!).
+Design a PURPOSE-BUILT municipal app blueprint (NOT a generic table!):
+1. Choose the best appType & interactive UI widgets in "ui" (e.g. "care-tracker" with a last-watered/last-visit date countdown & 1-tap "Log Now" button for park watering, patrols, or elder check-ins; "evacuation-command" with district progress board & age threshold stats for disaster/welfare rosters; "field-dispatch" for road/snow/wildlife reports; "booking-board" for halls/vehicles).
+2. Tailor EVERY column slug, Japanese label, and starterRow value strictly to the user's request — NEVER copy park/garden labels into unrelated apps!
+3. For watering / patrol / check-in / delivery apps, ALWAYS include a real ISO "date" column (e.g. "last_watered" or "last_checked") with varied realistic dates between 2026-12-01 and 2026-12-05 (so some sites are done today and 2-3 sites are 2-4 days overdue!).
+4. Do NOT include a status column inside "columns" because "statusFieldLabel" is added automatically by the runtime.
 Output ONLY valid JSON:
 {
   "slug": "short-lowercase-kebab-slug",
-  "titleJa": "Warm Japanese app name (e.g. ${townJa} 公園・花壇の水やり当番)",
+  "titleJa": "Warm Japanese app name tailored to the request",
   "titleEn": "Clear English app name",
-  "departmentJa": "Japanese town department (e.g. 商工観光・公園緑化課)",
-  "departmentEn": "English town department",
+  "departmentJa": "Matching Japanese town department",
+  "departmentEn": "Matching English town department",
+  "ui": {
+    "appType": "care-tracker | evacuation-command | field-dispatch | booking-board",
+    "heroSubtitleJa": "Short helpful Japanese subtitle describing what this app tracks",
+    "heroSubtitleEn": "Short English subtitle",
+    "primaryUnitJa": "箇所 | 名 | 件 | 施設",
+    "dateTrackerField": "slug of date column for elapsed-days tracking or null",
+    "dateTrackerLabelJa": "最終水やり | 最終訪問 | 確認日",
+    "overdueDays": 2,
+    "ageThreshold": 75,
+    "completedStatus": "Exact string from statusOptions meaning done/available",
+    "quickActionLabelJa": "1-tap action label e.g. 💧 今すぐ水やりを記録 or 🍱 配達・元気確認を記録",
+    "quickActionLabelEn": "1-tap action label in English",
+    "highlightField": "slug of main notes/plant/medical/slot column to spotlight on each card",
+    "showDistrictBoard": true
+  },
   "columns": [
-    { "slug": "location_name", "label": "場所・公園名", "type": "text", "pii": "none" },
+    { "slug": "item_name", "label": "<Domain-specific primary name label>", "type": "text", "pii": "none" },
     { "slug": "district", "label": "担当地区", "type": "text", "pii": "none" },
+    { "slug": "last_checked", "label": "<Domain date label if periodic care>", "type": "date", "pii": "none" },
+    { "slug": "detail_note", "label": "<Domain-specific detail/plant/condition label>", "type": "text", "pii": "none" },
     { "slug": "contact_name", "label": "担当者", "type": "text", "pii": "name" },
     { "slug": "contact_phone", "label": "連絡先", "type": "tel", "pii": "phone" }
   ],
-  "statusFieldLabel": "本日の対応状況",
-  "statusOptions": ["未実施", "作業中", "完了", "要確認"],
+  "statusFieldLabel": "本日の状況",
+  "statusOptions": ["未実施", "対応中", "本日完了", "要確認"],
   "starterRows": [
-    { "location_name": "${townJa}中央公園・花壇", "district": "${dList[0]}", "contact_name": "青木 良子", "contact_phone": "090-2100-1101" }
+    { "item_name": "<Realistic synthetic item in ${townJa}>", "district": "${dList[0]}", "last_checked": "2026-12-03", "detail_note": "<Realistic detail>", "contact_name": "青木 良子", "contact_phone": "090-2100-1101" }
   ],
   "mascotIntroJa": "1 natural warm Japanese sentence ending in ですばこ！ or ますばこ！ (NEVER ますですばこ！)",
   "mascotIntroEn": "1 warm short English sentence",
@@ -368,11 +462,51 @@ Rules:
         titleEn: '3. Privacy & town-hall approval rules',
         options: [
           { id: 'mask_pii', labelJa: '担当者の氏名や電話番号は公開画面で自動で隠す', labelEn: 'Hide personal names & phone numbers from public view', defaultChecked: true },
-          { id: 'local_only', labelJa: '桜川町のデータはこのパソコンの中だけで保管する', labelEn: 'Keep all Sakuragawa records locally on this computer', defaultChecked: true },
+          { id: 'local_only', labelJa: `${townJa}のデータはこのパソコンの中だけで保管する`, labelEn: `Keep all ${townEn} records locally on this computer`, defaultChecked: true },
           { id: 'ringi_gate', labelJa: '公開まえに担当課長の承認印（稟議）を必須にする', labelEn: 'Require manager Ringi approval stamp before publishing', defaultChecked: true },
         ],
       },
     ];
+
+    const statusOpts = Array.isArray(live.json.statusOptions) && live.json.statusOptions.length >= 2
+      ? live.json.statusOptions
+      : ['未実施', '対応中', '完了', '要確認'];
+    const rawUi = live.json.ui && typeof live.json.ui === 'object' ? live.json.ui : {};
+    const validTypes = new Set(['care-tracker', 'evacuation-command', 'field-dispatch', 'booking-board']);
+    const colSlugs = new Set(verifiedColumns.map((c) => c.slug));
+    const dateCol = verifiedColumns.find((c) => c.type === 'date' && c.pii !== 'birthdate')?.slug || null;
+    const liveUi = {
+      appType: validTypes.has(rawUi.appType) ? rawUi.appType : (dateCol ? 'care-tracker' : 'field-dispatch'),
+      heroSubtitleJa: String(rawUi.heroSubtitleJa || '').slice(0, 80),
+      heroSubtitleEn: String(rawUi.heroSubtitleEn || '').slice(0, 100),
+      primaryUnitJa: String(rawUi.primaryUnitJa || '件').slice(0, 6),
+      dateTrackerField: colSlugs.has(rawUi.dateTrackerField) ? rawUi.dateTrackerField : dateCol,
+      dateTrackerLabelJa: String(rawUi.dateTrackerLabelJa || '最終記録').slice(0, 16),
+      overdueDays: Math.max(1, Math.min(30, Number(rawUi.overdueDays) || 2)),
+      ageThreshold: Math.max(50, Math.min(95, Number(rawUi.ageThreshold) || 75)),
+      completedStatus: statusOpts.includes(rawUi.completedStatus) ? rawUi.completedStatus : (statusOpts.find((s) => /完了|済|予約可/.test(s)) || statusOpts[2] || statusOpts[0]),
+      urgentStatus: statusOpts.find((s) => /乾燥|枯れ|緊急|要注意|要確認|不在/.test(s)) || null,
+      quickActionLabelJa: String(rawUi.quickActionLabelJa || '').slice(0, 32),
+      quickActionLabelEn: String(rawUi.quickActionLabelEn || '').slice(0, 40),
+      highlightField: colSlugs.has(rawUi.highlightField) ? rawUi.highlightField : (verifiedColumns[2]?.slug || null),
+      showDistrictBoard: rawUi.showDistrictBoard !== false,
+    };
+
+    // Align starter row initial statuses with their generated care date (today -> completed, >=3d -> urgent)
+    if (liveUi.dateTrackerField) {
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const todayMs = Date.parse(`${todayIso}T00:00:00Z`);
+      for (const r of rows) {
+        const dStr = String(r[liveUi.dateTrackerField] || '');
+        const t = Date.parse(`${dStr}T00:00:00Z`);
+        if (!Number.isNaN(t)) {
+          const daysAgo = Math.max(0, Math.round((todayMs - t) / 86400000));
+          if (daysAgo === 0) r.evacuation_status = liveUi.completedStatus;
+          else if (daysAgo >= liveUi.overdueDays + 1 && liveUi.urgentStatus) r.evacuation_status = liveUi.urgentStatus;
+          else r.evacuation_status = statusOpts[0];
+        }
+      }
+    }
 
     return {
       mode: 'live',
@@ -380,12 +514,11 @@ Rules:
       slug: cleanSlug,
       titleJa: live.json.titleJa,
       titleEn: live.json.titleEn,
-      departmentJa: live.json.departmentJa || '桜川町 担当課',
-      departmentEn: live.json.departmentEn || 'Sakuragawa Town Division',
+      departmentJa: live.json.departmentJa || `${townJa} 担当課`,
+      departmentEn: live.json.departmentEn || `${townEn} Division`,
       statusFieldLabel: live.json.statusFieldLabel || '対応状況',
-      statusOptions: Array.isArray(live.json.statusOptions) && live.json.statusOptions.length >= 2
-        ? live.json.statusOptions
-        : ['未実施', '対応中', '完了', '要確認'],
+      statusOptions: statusOpts,
+      ui: liveUi,
       columns: verifiedColumns,
       rows,
       mascotIntroJa: cleanIntroJa,
@@ -405,22 +538,39 @@ Rules:
       departmentJa: '商工観光・公園緑化課',
       departmentEn: 'Tourism, Parks & Greenery',
       statusFieldLabel: '本日の水やり',
-      statusOptions: ['未実施', '水やり中', '完了', '乾燥・要確認'],
+      statusOptions: ['未水やり', '水やり中', '本日水やり済', '乾燥・要確認'],
+      ui: {
+        appType: 'care-tracker',
+        heroSubtitleJa: '公園・花壇ごとの最終水やり日と乾き具合を1タップで記録',
+        heroSubtitleEn: 'Track every park bed, days since last watering & 1-tap log',
+        primaryUnitJa: '箇所',
+        dateTrackerField: 'last_watered',
+        dateTrackerLabelJa: '最終水やり',
+        overdueDays: 2,
+        completedStatus: '本日水やり済',
+        urgentStatus: '乾燥・要確認',
+        quickActionLabelJa: '💧 今すぐ水やり完了を記録',
+        quickActionLabelEn: '💧 Log Watering Now',
+        highlightField: 'plant_type',
+        showDistrictBoard: true,
+      },
       columns: [
         { slug: 'site_name', label: '公園・花壇名', type: 'text', pii: 'none', maskedSample: `${townJa}役場前花壇` },
         { slug: 'district', label: '担当地区', type: 'text', pii: 'none', maskedSample: dList[0] },
-        { slug: 'plant_type', label: '植栽の種類', type: 'text', pii: 'none', maskedSample: 'ラベンダー・パンジー' },
+        { slug: 'last_watered', label: '最終水やり日', type: 'date', pii: 'none', maskedSample: '2026-12-03' },
+        { slug: 'plant_type', label: '植栽・花壇メモ', type: 'text', pii: 'none', maskedSample: 'ラベンダー・パンジー' },
         { slug: 'schedule', label: '水やり目安', type: 'text', pii: 'none', maskedSample: '毎日 朝7時' },
+        { slug: 'photo_url', label: '公園写真', type: 'photo', pii: 'none', maskedSample: '/town/field-park-flowers.jpg' },
         { slug: 'volunteer_name', label: '担当スタッフ', type: 'text', pii: 'name', maskedSample: '青** **' },
         { slug: 'phone_number', label: '連絡先', type: 'tel', pii: 'phone', maskedSample: '090-****-0000' },
       ],
       rows: [
-        { site_name: `${townJa}役場前・玄関花壇`, district: dList[0], plant_type: 'ラベンダー・パンジー', schedule: '毎日 朝7時（晴天時）', volunteer_name: '青木 良子', phone_number: '090-2100-1101' },
-        { site_name: 'JRニセコ駅前ロータリー・プランター', district: dList[2] || dList[0], plant_type: 'マリーゴールド・サルビア', schedule: '毎日 朝8時', volunteer_name: '田村 健一', phone_number: '080-3200-2202' },
-        { site_name: '道の駅ニセコビュープラザ 芝生花壇', district: dList[2] || dList[0], plant_type: '季節の宿根草・ハーブ', schedule: '火・木・土（晴天時）', volunteer_name: '森本 幸代', phone_number: '090-4300-3303' },
-        { site_name: '有島記念公園・遊歩道プランター', district: dList[3] || dList[1] || dList[0], plant_type: '季節の寄せ植え', schedule: '月・水・金', volunteer_name: '小川 茂', phone_number: '070-5400-4404' },
-        { site_name: 'ニセコ中央倉庫群・アプローチ緑地', district: dList[1] || dList[0], plant_type: '白樺若木・低木帯', schedule: '週2回（散水ホース）', volunteer_name: '西村 恵', phone_number: '090-6500-5505' },
-        { site_name: 'ニセコ町民センター前・並木花壇', district: dList[0], plant_type: 'ナナカマド・ツツジ', schedule: '晴天3日連続で散水', volunteer_name: '石井 誠', phone_number: '080-7600-6606' },
+        { site_name: `${townJa}役場前・玄関花壇`, district: dList[0], last_watered: '2026-12-05', plant_type: 'ラベンダー・パンジー（12基）', schedule: '毎日 朝7時（晴天時）', photo_url: '/town/field-park-flowers.jpg', volunteer_name: '青木 良子', phone_number: '090-2100-1101', evacuation_status: '本日水やり済' },
+        { site_name: 'JRニセコ駅前ロータリー・プランター', district: dList[2] || dList[0], last_watered: '2026-12-01', plant_type: 'マリーゴールド・サルビア（土乾き気味）', schedule: '毎日 朝8時', photo_url: '/town/niseko-station.jpg', volunteer_name: '田村 健一', phone_number: '080-3200-2202', evacuation_status: '乾燥・要確認' },
+        { site_name: '道の駅ニセコビュープラザ 芝生花壇', district: dList[2] || dList[0], last_watered: '2026-12-03', plant_type: '季節の宿根草・ハーブ園', schedule: '2日に1回（晴天時）', photo_url: '', volunteer_name: '森本 幸代', phone_number: '090-4300-3303', evacuation_status: '未水やり' },
+        { site_name: '有島記念公園・遊歩道プランター', district: dList[3] || dList[1] || dList[0], last_watered: '2026-12-02', plant_type: '季節の寄せ植え・桜並木根元', schedule: '月・水・金', photo_url: '/town/field-park-flowers.jpg', volunteer_name: '小川 茂', phone_number: '070-5400-4404', evacuation_status: '未水やり' },
+        { site_name: 'ニセコ中央倉庫群・アプローチ緑地', district: dList[1] || dList[0], last_watered: '2026-12-05', plant_type: '白樺若木・低木帯', schedule: '週2回（散水ホース）', photo_url: '', volunteer_name: '西村 恵', phone_number: '090-6500-5505', evacuation_status: '本日水やり済' },
+        { site_name: 'ニセコ町民センター前・並木花壇', district: dList[0], last_watered: '2026-12-04', plant_type: 'ナナカマド・ツツジ（日当たり強）', schedule: '晴天2日連続で散水', photo_url: '', volunteer_name: '石井 誠', phone_number: '080-7600-6606', evacuation_status: '未水やり' },
       ],
       mascotIntroJa: '公園や花壇の水やり当番ですね！現場でスマホから1タップ記録できる形にしますばこ。',
       mascotIntroEn: 'A city plant & flowerbed watering tracker! Let’s make it effortless for staff and volunteers on phones.',
@@ -750,6 +900,7 @@ export async function compileCivicSpec({
     departmentEn: customBp?.departmentEn || (isEvac ? 'Disaster & Welfare Division' : 'Public Works Division'),
     theme,
     ...(branding && typeof branding === 'object' ? { branding } : {}),
+    ...(customBp?.ui ? { ui: customBp.ui } : {}),
     primaryDisplayField: baseFields[0]?.slug || 'full_name',
     districtField: baseFields.find((f) => f.slug === 'district')?.slug || null,
     fields: baseFields,

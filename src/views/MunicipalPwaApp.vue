@@ -22,6 +22,10 @@ const isStaffUnlocked = computed(() => role.value === 'clerk' && (pinVerified.va
 
 const spec = ref(null);
 const records = ref([]);
+const analytics = ref(null);
+const selectedAgeMin = ref(75);
+const filterAgeOver = ref(false);
+const filterOverdueOnly = ref(false);
 const loading = ref(true);
 const loadError = ref('');
 const isOffline = ref(!navigator.onLine);
@@ -165,17 +169,122 @@ const isSensitiveRoster = computed(() =>
   (spec.value?.fields || []).some((f) => f.pii === 'sensitive_health' || f.publicVisibility === 'clerk_only')
 );
 
+const appUi = computed(() => spec.value?.ui || { appType: 'field-dispatch', primaryUnitJa: '件', showDistrictBoard: true });
+const appType = computed(() => appUi.value.appType || 'field-dispatch');
+
+const birthField = computed(() =>
+  (spec.value?.fields || []).find((f) => f.pii === 'birthdate' || /birth|生年月日/i.test(`${f.slug} ${f.label}`))
+);
+
+const dateTrackerField = computed(() => {
+  const slug = appUi.value.dateTrackerField || analytics.value?.dateStats?.dateField;
+  if (slug) return (spec.value?.fields || []).find((f) => f.slug === slug) || null;
+  return (spec.value?.fields || []).find((f) => f.type === 'date' && f.slug !== birthField.value?.slug) || null;
+});
+
+const highlightFieldObj = computed(() => {
+  const slug = appUi.value.highlightField;
+  if (!slug) return null;
+  return (spec.value?.fields || []).find((f) => f.slug === slug) || null;
+});
+
+function todayIsoLocal() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function calcAge(isoStr) {
+  const m = String(isoStr || '').trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (!m) return null;
+  const now = new Date();
+  let age = now.getFullYear() - Number(m[1]);
+  const md = now.getMonth() + 1 - Number(m[2]);
+  if (md < 0 || (md === 0 && now.getDate() < Number(m[3]))) age--;
+  return age >= 0 && age <= 125 ? age : null;
+}
+
+function calcDaysAgo(isoStr) {
+  const m = String(isoStr || '').trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (!m) return null;
+  const target = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const now = new Date();
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.max(0, Math.round((todayUtc - target) / 86400000));
+}
+
+function recordAge(rec) {
+  if (!birthField.value) return null;
+  return calcAge(rec[birthField.value.slug]);
+}
+
+function recordCareFreshness(rec) {
+  if (!dateTrackerField.value) return null;
+  const raw = String(rec[dateTrackerField.value.slug] || '').trim();
+  const days = calcDaysAgo(raw);
+  const overdueDays = Number(appUi.value.overdueDays || 2);
+  if (days === null) {
+    return { days: null, raw: '未記録', pct: 12, tone: 'danger', labelJa: 'まだ記録がありません', labelEn: 'Not logged yet' };
+  }
+  if (days === 0) {
+    return { days: 0, raw, pct: 100, tone: 'success', labelJa: `本日実施済（${raw}）`, labelEn: `Done today (${raw})` };
+  }
+  if (days === 1) {
+    return { days: 1, raw, pct: 74, tone: 'ok', labelJa: `昨日実施（1日前 · ${raw}）`, labelEn: `Yesterday (1d ago)` };
+  }
+  if (days < overdueDays + 2) {
+    return { days, raw, pct: 42, tone: 'warn', labelJa: `${days}日経過 · そろそろ対応（${raw}）`, labelEn: `${days}d ago · Due soon` };
+  }
+  return { days, raw, pct: 16, tone: 'danger', labelJa: `${days}日経過 · 早めの対応が必要（${raw}）`, labelEn: `${days}d overdue!` };
+}
+
+const activeAgeCohortCount = computed(() => {
+  const st = analytics.value?.ageStats;
+  if (!st?.hasAgeData) return 0;
+  if (selectedAgeMin.value === 65) return st.over65;
+  if (selectedAgeMin.value === 85) return st.over85;
+  return st.over75;
+});
+
+function districtAgeCount(d) {
+  if (selectedAgeMin.value === 65) return d.over65;
+  if (selectedAgeMin.value === 85) return d.over85;
+  return d.over75;
+}
+
+const sortedDistrictBoard = computed(() => {
+  const list = analytics.value?.districtBreakdown || [];
+  return list.slice().sort((a, b) => {
+    const ka = districtSortKey(a.district);
+    const kb = districtSortKey(b.district);
+    if (ka !== kb) return ka - kb;
+    return String(a.district).localeCompare(String(b.district), 'ja');
+  });
+});
+
 function urgencyRank(rec) {
+  if (appType.value === 'care-tracker' && dateTrackerField.value) {
+    const f = recordCareFreshness(rec);
+    const st = statusField.value ? String(rec[statusField.value.slug] || '') : '';
+    if (/乾燥|枯れ|要注意|要確認|緊急/.test(st)) return 0;
+    if (f?.tone === 'danger') return 1;
+    if (f?.tone === 'warn') return 2;
+    if (f?.tone === 'ok') return 3;
+    return 4;
+  }
   if (!statusField.value) return 5;
   const s = String(rec[statusField.value.slug] || '');
   if (/緊急|要警戒|枯れ|乾燥/.test(s)) return 0;
-  if (/未確認|未実施|受付済|目撃/.test(s)) return 1;
+  if (/未確認|未実施|未水やり|受付済|目撃/.test(s)) return 1;
   if (/向かい|中|パトロール|利用中/.test(s)) return 2;
   if (/完了|済|予約可/.test(s)) return 3;
   return 2;
 }
 
 const filteredRecords = computed(() => {
+  const overdueDays = Number(appUi.value.overdueDays || 2);
   return records.value
     .filter((r) => {
       if (selectedDistrict.value && spec.value?.districtField && r[spec.value.districtField] !== selectedDistrict.value) {
@@ -183,6 +292,14 @@ const filteredRecords = computed(() => {
       }
       if (selectedStatusFilter.value && statusField.value && r[statusField.value.slug] !== selectedStatusFilter.value) {
         return false;
+      }
+      if (filterAgeOver.value && birthField.value) {
+        const age = recordAge(r);
+        if (age !== null && age < selectedAgeMin.value) return false;
+      }
+      if (filterOverdueOnly.value && dateTrackerField.value) {
+        const days = calcDaysAgo(r[dateTrackerField.value.slug]);
+        if (days !== null && days < overdueDays) return false;
       }
       if (search.value.trim()) {
         const q = search.value.trim().toLowerCase();
@@ -252,7 +369,7 @@ async function persistCache() {
     const pinHash = role.value === 'clerk' && pinVerified.value && clerkPin.value ? await hashPinLocal(clerkPin.value) : null;
     localStorage.setItem(
       CACHE_KEY.value,
-      JSON.stringify({ spec: spec.value, records: records.value, pinHash, sessionAuth: Boolean(sessionUser.value), cachedAt: new Date().toISOString() })
+      JSON.stringify({ spec: spec.value, records: records.value, analytics: analytics.value, pinHash, sessionAuth: Boolean(sessionUser.value), cachedAt: new Date().toISOString() })
     );
   } catch {}
 }
@@ -291,6 +408,7 @@ async function fetchRecords() {
     }
     spec.value = cached.spec;
     records.value = cached.records || [];
+    if (cached.analytics) analytics.value = cached.analytics;
     usedOfflineCache.value = true;
     loading.value = false;
     return;
@@ -323,6 +441,7 @@ async function fetchRecords() {
 
     spec.value = data.spec;
     records.value = data.records || [];
+    if (data.analytics) analytics.value = data.analytics;
     if (data.town) townInfo.value = data.town;
     if (data.authenticatedUser) sessionUser.value = data.authenticatedUser;
     if (role.value === 'clerk') {
@@ -444,6 +563,14 @@ async function applyFieldPatch(record, patch) {
     const idx = records.value.findIndex((r) => r.id === record.id);
     if (idx !== -1) records.value[idx] = data.record;
     await persistCache();
+    // Refresh live analytics silently in background so KPIs & quartier progress bars update immediately
+    if (!effectivelyOffline.value) {
+      const ep = role.value === 'clerk' ? `/api/apps/${props.slug}/clerk/records` : `/api/apps/${props.slug}/public/records`;
+      fetch(ep, { credentials: 'same-origin', headers: role.value === 'clerk' ? staffAuthHeaders() : {} })
+        .then((r) => r.json())
+        .then((fresh) => { if (fresh?.analytics) analytics.value = fresh.analytics; })
+        .catch(() => {});
+    }
     if (data.conflictProtected) {
       showToast(lang.value === 'ja' ? 'より新しい優先ステータスを保護しました' : 'Protected higher-priority status');
     } else {
@@ -462,7 +589,46 @@ async function applyFieldPatch(record, patch) {
 
 function quickUpdateStatus(record, newStatus) {
   if (!statusField.value) return;
-  return applyFieldPatch(record, { [statusField.value.slug]: newStatus });
+  const patch = { [statusField.value.slug]: newStatus };
+  // If setting completed status on a care-tracker app, automatically stamp today's care date too!
+  if (appType.value === 'care-tracker' && dateTrackerField.value && /完了|済/.test(String(newStatus || ''))) {
+    patch[dateTrackerField.value.slug] = todayIsoLocal();
+  }
+  return applyFieldPatch(record, patch);
+}
+
+function runHeroCareAction(record) {
+  if (!statusField.value) return;
+  const completed = appUi.value.completedStatus || statusField.value.options?.find((o) => /完了|済/.test(o)) || statusField.value.options?.[0];
+  const patch = { [statusField.value.slug]: completed };
+  if (dateTrackerField.value) {
+    patch[dateTrackerField.value.slug] = todayIsoLocal();
+  }
+  return applyFieldPatch(record, patch);
+}
+
+function toggleBookingStatus(record) {
+  if (!statusField.value) return;
+  const cur = String(record[statusField.value.slug] || '');
+  const opts = statusField.value.options || ['予約可', '利用中'];
+  const availOpt = opts.find((o) => /予約可|空/.test(o)) || opts[0];
+  const busyOpt = opts.find((o) => /利用中|予約済/.test(o)) || opts[1] || opts[0];
+  const next = cur === availOpt ? busyOpt : availOpt;
+  return applyFieldPatch(record, { [statusField.value.slug]: next });
+}
+
+function filterByUrgent() {
+  if (!statusField.value) return;
+  const urgOpt = appUi.value.urgentStatus || (statusField.value.options || []).find((o) => /緊急|乾燥|枯れ|要警戒|要確認|不在/.test(o));
+  if (!urgOpt) return;
+  selectedStatusFilter.value = selectedStatusFilter.value === urgOpt ? '' : urgOpt;
+}
+
+function filterByCompleted() {
+  if (!statusField.value) return;
+  const compOpt = appUi.value.completedStatus || (statusField.value.options || []).find((o) => /完了|済|予約可/.test(o));
+  if (!compOpt) return;
+  selectedStatusFilter.value = selectedStatusFilter.value === compOpt ? '' : compOpt;
 }
 
 function updateCustomField(record, fieldSlug, value) {
@@ -711,8 +877,211 @@ onUnmounted(() => {
           class="whisper-avatar"
         />
         <p class="whisper-text">{{ whisperNote }}</p>
-        <span v-if="!loading || spec" class="quiet-pill tabular">{{ records.length }}{{ lang === 'ja' ? '件' : ' items' }}</span>
+        <span v-if="!loading || spec" class="quiet-pill tabular">{{ records.length }}{{ lang === 'ja' ? (appUi.primaryUnitJa || '件') : ' items' }}</span>
       </div>
+
+      <!-- ========================================================= -->
+      <!-- PURPOSE-BUILT DOMAIN COMMAND KPI BOARD (NOT A GENERIC TABLE!) -->
+      <!-- ========================================================= -->
+      <section v-if="analytics && !loading" class="domain-kpi-grid" :class="`kpi-${appType}`">
+        <!-- Archetype 1: EVACUATION / WELFARE COMMAND (Total, 65+/75+/85+ Age Cohort, Urgent Triage, Completion %) -->
+        <template v-if="appType === 'evacuation-command'">
+          <div class="kpi-tile">
+            <span class="kpi-label">{{ lang === 'ja' ? '要支援対象者' : 'Total Residents' }}</span>
+            <strong class="kpi-val tabular">{{ analytics.total }}<small>{{ lang === 'ja' ? '名' : '' }}</small></strong>
+            <span v-if="analytics.ageStats?.avgAge" class="kpi-sub tabular">
+              {{ lang === 'ja' ? `平均 ${analytics.ageStats.avgAge}歳` : `Avg age ${analytics.ageStats.avgAge}` }}
+            </span>
+          </div>
+
+          <div
+            v-if="analytics.ageStats?.hasAgeData"
+            class="kpi-tile interactive"
+            :class="{ active: filterAgeOver }"
+            @click="isStaffUnlocked && (filterAgeOver = !filterAgeOver)"
+          >
+            <div class="kpi-head-flex">
+              <span class="kpi-label">{{ lang === 'ja' ? `${selectedAgeMin}歳以上` : `Age ${selectedAgeMin}+` }}</span>
+              <div class="age-chip-bar" @click.stop>
+                <button
+                  v-for="th in [65, 75, 85]"
+                  :key="th"
+                  type="button"
+                  class="age-mini-btn tabular"
+                  :class="{ active: selectedAgeMin === th }"
+                  @click="selectedAgeMin = th"
+                >
+                  {{ th }}+
+                </button>
+              </div>
+            </div>
+            <strong class="kpi-val tabular">{{ activeAgeCohortCount }}<small>{{ lang === 'ja' ? '名' : '' }}</small></strong>
+            <span class="kpi-sub">
+              {{ analytics.total ? `${Math.round((activeAgeCohortCount / analytics.total) * 100)}%` : '0%' }}
+              {{ isStaffUnlocked ? (filterAgeOver ? (lang === 'ja' ? '· 絞り込み中' : '· Filtered') : (lang === 'ja' ? '· タップで絞込' : '· Tap to filter')) : (lang === 'ja' ? '· 集計のみ公開' : '· Aggregate only') }}
+            </span>
+          </div>
+
+          <button type="button" class="kpi-tile interactive urgent" :class="{ hasAlert: analytics.urgentCount > 0 }" @click="filterByUrgent">
+            <span class="kpi-label">{{ lang === 'ja' ? '要緊急支援' : 'Urgent Rescue' }}</span>
+            <strong class="kpi-val tabular">{{ analytics.urgentCount }}<small>{{ lang === 'ja' ? '名' : '' }}</small></strong>
+            <span class="kpi-sub">{{ lang === 'ja' ? 'タップで最優先表示' : 'Tap to triage' }}</span>
+          </button>
+
+          <button type="button" class="kpi-tile interactive success" @click="filterByCompleted">
+            <span class="kpi-label">{{ lang === 'ja' ? '避難完了' : 'Evacuated' }}</span>
+            <strong class="kpi-val tabular">{{ analytics.completedCount }}<small> / {{ analytics.total }}</small></strong>
+            <div class="kpi-progress-track">
+              <div class="kpi-progress-fill" :style="{ width: `${analytics.completionPct}%` }"></div>
+            </div>
+          </button>
+        </template>
+
+        <!-- Archetype 2: PARK WATERING / PERIODIC CARE TRACKER (Total Sites, Done Today, Overdue Days, Needs Care) -->
+        <template v-else-if="appType === 'care-tracker'">
+          <div class="kpi-tile">
+            <span class="kpi-label">{{ lang === 'ja' ? '管理スポット' : 'Managed Sites' }}</span>
+            <strong class="kpi-val tabular">{{ analytics.total }}<small>{{ lang === 'ja' ? (appUi.primaryUnitJa || '箇所') : '' }}</small></strong>
+            <span class="kpi-sub">{{ sortedDistrictBoard.length }}{{ lang === 'ja' ? '地区をカバー' : ' areas' }}</span>
+          </div>
+
+          <button type="button" class="kpi-tile interactive success" @click="filterByCompleted">
+            <span class="kpi-label">{{ lang === 'ja' ? '本日ケア済' : 'Done Today' }}</span>
+            <strong class="kpi-val tabular">{{ analytics.dateStats?.hasDateTracker ? analytics.dateStats.todayCount : analytics.completedCount }}<small> / {{ analytics.total }}</small></strong>
+            <div class="kpi-progress-track">
+              <div class="kpi-progress-fill" :style="{ width: `${analytics.completionPct}%` }"></div>
+            </div>
+          </button>
+
+          <button
+            v-if="analytics.dateStats?.hasDateTracker"
+            type="button"
+            class="kpi-tile interactive warn"
+            :class="{ active: filterOverdueOnly, hasAlert: analytics.dateStats.overdueCount > 0 }"
+            @click="filterOverdueOnly = !filterOverdueOnly"
+          >
+            <span class="kpi-label">{{ lang === 'ja' ? `${analytics.dateStats.overdueDays}日以上経過` : `${analytics.dateStats.overdueDays}d+ Overdue` }}</span>
+            <strong class="kpi-val tabular">{{ analytics.dateStats.overdueCount }}<small>{{ lang === 'ja' ? (appUi.primaryUnitJa || '箇所') : '' }}</small></strong>
+            <span class="kpi-sub">
+              {{ filterOverdueOnly ? (lang === 'ja' ? '要対応のみ表示中' : 'Showing overdue') : (lang === 'ja' ? `最長 ${analytics.dateStats.maxDaysAgo}日前` : `Max ${analytics.dateStats.maxDaysAgo}d ago`) }}
+            </span>
+          </button>
+
+          <button type="button" class="kpi-tile interactive urgent" :class="{ hasAlert: analytics.urgentCount > 0 }" @click="filterByUrgent">
+            <span class="kpi-label">{{ lang === 'ja' ? (appUi.urgentStatus || '要注意') : 'Needs Attention' }}</span>
+            <strong class="kpi-val tabular">{{ analytics.urgentCount }}<small>{{ lang === 'ja' ? (appUi.primaryUnitJa || '件') : '' }}</small></strong>
+            <span class="kpi-sub">{{ lang === 'ja' ? 'タップで絞り込み' : 'Tap to filter' }}</span>
+          </button>
+        </template>
+
+        <!-- Archetype 3: FACILITY & FLEET BOOKING BOARD -->
+        <template v-else-if="appType === 'booking-board'">
+          <div class="kpi-tile">
+            <span class="kpi-label">{{ lang === 'ja' ? '全施設・公用車' : 'Total Resources' }}</span>
+            <strong class="kpi-val tabular">{{ analytics.total }}<small>{{ lang === 'ja' ? '件' : '' }}</small></strong>
+            <span class="kpi-sub">{{ sortedDistrictBoard.length }}{{ lang === 'ja' ? 'エリア' : ' areas' }}</span>
+          </div>
+          <button type="button" class="kpi-tile interactive success" @click="filterByCompleted">
+            <span class="kpi-label">{{ lang === 'ja' ? 'いま予約可' : 'Available Now' }}</span>
+            <strong class="kpi-val tabular">{{ analytics.completedCount }}<small>{{ lang === 'ja' ? '件' : '' }}</small></strong>
+            <div class="kpi-progress-track">
+              <div class="kpi-progress-fill" :style="{ width: `${analytics.completionPct}%` }"></div>
+            </div>
+          </button>
+          <div class="kpi-tile warn">
+            <span class="kpi-label">{{ lang === 'ja' ? '現在利用中' : 'In Use' }}</span>
+            <strong class="kpi-val tabular">{{ analytics.inProgressCount }}<small>{{ lang === 'ja' ? '件' : '' }}</small></strong>
+            <span class="kpi-sub">{{ lang === 'ja' ? 'リアルタイム状況' : 'Live status' }}</span>
+          </div>
+          <div class="kpi-tile">
+            <span class="kpi-label">{{ lang === 'ja' ? '空き率' : 'Availability' }}</span>
+            <strong class="kpi-val tabular">{{ analytics.completionPct }}<small>%</small></strong>
+            <span class="kpi-sub">{{ lang === 'ja' ? 'すぐ予約できます' : 'Ready to book' }}</span>
+          </div>
+        </template>
+
+        <!-- Archetype 4: FIELD DISPATCH (Roads / Snow / Wildlife) -->
+        <template v-else>
+          <div class="kpi-tile">
+            <span class="kpi-label">{{ lang === 'ja' ? '登録案件' : 'Total Reports' }}</span>
+            <strong class="kpi-val tabular">{{ analytics.total }}<small>{{ lang === 'ja' ? '件' : '' }}</small></strong>
+            <span class="kpi-sub">{{ sortedDistrictBoard.length }}{{ lang === 'ja' ? '地区' : ' districts' }}</span>
+          </div>
+          <div class="kpi-tile warn">
+            <span class="kpi-label">{{ lang === 'ja' ? '現場対応中' : 'In Progress' }}</span>
+            <strong class="kpi-val tabular">{{ analytics.inProgressCount }}<small>{{ lang === 'ja' ? '件' : '' }}</small></strong>
+            <span class="kpi-sub">{{ lang === 'ja' ? '巡回・作業中' : 'Active crews' }}</span>
+          </div>
+          <div class="kpi-tile">
+            <span class="kpi-label">{{ lang === 'ja' ? '未着手・受付済' : 'Pending' }}</span>
+            <strong class="kpi-val tabular">{{ Math.max(0, analytics.total - analytics.completedCount - analytics.inProgressCount) }}<small>{{ lang === 'ja' ? '件' : '' }}</small></strong>
+            <span class="kpi-sub">{{ lang === 'ja' ? '順番に対応中' : 'Queued' }}</span>
+          </div>
+          <button type="button" class="kpi-tile interactive success" @click="filterByCompleted">
+            <span class="kpi-label">{{ lang === 'ja' ? '対応完了' : 'Resolved' }}</span>
+            <strong class="kpi-val tabular">{{ analytics.completedCount }}<small> / {{ analytics.total }}</small></strong>
+            <div class="kpi-progress-track">
+              <div class="kpi-progress-fill" :style="{ width: `${analytics.completionPct}%` }"></div>
+            </div>
+          </button>
+        </template>
+      </section>
+
+      <!-- ========================================================= -->
+      <!-- INTERACTIVE QUARTIER / DISTRICT BREAKDOWN BOARD -->
+      <!-- ========================================================= -->
+      <section v-if="appUi.showDistrictBoard !== false && sortedDistrictBoard.length > 1 && !loading" class="quartier-board no-print">
+        <div class="quartier-head">
+          <h2 class="quartier-title">
+            {{ lang === 'ja'
+              ? (appType === 'evacuation-command' ? '地区別（カルティエ別）避難・年齢状況' : appType === 'care-tracker' ? '地区別 ケア・水やり進捗' : '地区別ステータス一覧')
+              : (appType === 'evacuation-command' ? 'Neighborhoods — Rescue & Senior Breakdown' : 'Neighborhood Breakdown') }}
+          </h2>
+          <button v-if="selectedDistrict || filterAgeOver || filterOverdueOnly || selectedStatusFilter" type="button" class="clear-filters-btn" @click="selectedDistrict = ''; selectedStatusFilter = ''; filterAgeOver = false; filterOverdueOnly = false">
+            {{ lang === 'ja' ? '絞り込みを解除' : 'Clear filters' }}
+          </button>
+        </div>
+
+        <div class="quartier-grid">
+          <button
+            v-for="d in sortedDistrictBoard"
+            :key="d.district"
+            type="button"
+            class="quartier-card"
+            :class="{ active: selectedDistrict === d.district, urgent: d.urgent > 0 }"
+            @click="selectedDistrict = selectedDistrict === d.district ? '' : d.district"
+          >
+            <div class="q-card-top">
+              <span class="q-name">{{ d.district.replace(/（.*）/, '') }}</span>
+              <strong class="q-total tabular">{{ d.total }}{{ lang === 'ja' ? (appUi.primaryUnitJa || '件') : '' }}</strong>
+            </div>
+            <div class="q-bar-track">
+              <div class="q-bar-done" :style="{ width: `${d.total ? (d.completed / d.total) * 100 : 0}%` }"></div>
+              <div class="q-bar-prog" :style="{ width: `${d.total ? (d.inProgress / d.total) * 100 : 0}%` }"></div>
+              <div class="q-bar-urg" :style="{ width: `${d.total ? (d.urgent / d.total) * 100 : 0}%` }"></div>
+            </div>
+            <div class="q-card-meta tabular">
+              <template v-if="appType === 'evacuation-command'">
+                <span v-if="analytics.ageStats?.hasAgeData">{{ selectedAgeMin }}歳+ <strong>{{ districtAgeCount(d) }}</strong></span>
+                <span v-if="d.urgent > 0" class="q-urg-txt">緊急 {{ d.urgent }}</span>
+                <span v-else class="q-done-txt">完了 {{ d.completed }}/{{ d.total }}</span>
+              </template>
+              <template v-else-if="appType === 'care-tracker'">
+                <span class="q-done-txt">完了 {{ d.completed }}/{{ d.total }}</span>
+                <span v-if="d.overdueCount > 0" class="q-warn-txt">要対応 {{ d.overdueCount }}</span>
+              </template>
+              <template v-else-if="appType === 'booking-board'">
+                <span class="q-done-txt">空き {{ d.completed }}/{{ d.total }}</span>
+                <span v-if="d.inProgress > 0">利用中 {{ d.inProgress }}</span>
+              </template>
+              <template v-else>
+                <span class="q-done-txt">完了 {{ d.completed }}</span>
+                <span v-if="d.inProgress > 0">対応中 {{ d.inProgress }}</span>
+              </template>
+            </div>
+          </button>
+        </div>
+      </section>
 
       <!-- Search + Add + Excel CSV -->
       <div class="toolbar no-print">
@@ -777,13 +1146,37 @@ onUnmounted(() => {
         {{ lang === 'ja' ? '条件に合う記録がありません。' : 'No matching records.' }}
       </div>
 
-      <!-- Clean Human Record Cards (ZERO raw DB column tags!) -->
-      <div v-else class="records-grid">
-        <article v-for="rec in filteredRecords" :key="rec.id" class="surface-card record-card">
+      <!-- Purpose-Built Domain Item Cards (Tailored by appType!) -->
+      <div v-else class="records-grid" :class="`cards-${appType}`">
+        <article
+          v-for="rec in filteredRecords"
+          :key="rec.id"
+          class="surface-card record-card"
+          :class="{
+            'card-urgent': statusField && statusTone(rec[statusField.slug]) === 'danger',
+            'card-booking-avail': appType === 'booking-board' && statusField && statusTone(rec[statusField.slug]) === 'success',
+          }"
+        >
+          <!-- Top Field Photo Banner (for Field Dispatch & Park Watering cards with photos) -->
+          <div v-if="photoField && isSafePhotoUrl(rec[photoField.slug])" class="record-photo-wrap">
+            <img
+              :src="rec[photoField.slug]"
+              :alt="rec[spec?.primaryDisplayField || 'location'] || 'Field photo'"
+              class="record-photo"
+              loading="lazy"
+            />
+          </div>
+
           <div class="record-top">
             <div class="record-head-main">
-              <div class="record-name">
-                {{ rec[spec?.primaryDisplayField || 'full_name'] || `#${rec.id}` }}
+              <div class="record-name-row">
+                <span class="record-name">
+                  {{ rec[spec?.primaryDisplayField || 'full_name'] || `#${rec.id}` }}
+                </span>
+                <!-- Calculated Live Age Pill on Evacuation / Welfare cards (Staff mode only) -->
+                <span v-if="isStaffUnlocked && recordAge(rec) !== null" class="age-pill tabular" :class="{ senior: recordAge(rec) >= selectedAgeMin }">
+                  {{ recordAge(rec) }}{{ lang === 'ja' ? '歳' : 'y' }}
+                </span>
               </div>
               <div v-if="spec?.districtField && rec[spec.districtField]" class="record-district">
                 {{ rec[spec.districtField] }}
@@ -814,20 +1207,40 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- Local Field Photo (bundled or camera-uploaded, Zero-Egress CSP safe) -->
-          <div v-if="photoField && isSafePhotoUrl(rec[photoField.slug])" class="record-photo-wrap">
-            <img
-              :src="rec[photoField.slug]"
-              :alt="rec[spec?.primaryDisplayField || 'location'] || 'Field photo'"
-              class="record-photo"
-              loading="lazy"
-            />
+          <!-- CARE-TRACKER FRESHNESS / LAST-WATERED GAUGE -->
+          <div v-if="appType === 'care-tracker' && recordCareFreshness(rec)" class="care-freshness-box" :class="recordCareFreshness(rec).tone">
+            <div class="care-fresh-top">
+              <span class="care-fresh-label">{{ appUi.dateTrackerLabelJa || dateTrackerField?.label || '最終実施' }}</span>
+              <strong class="care-fresh-val tabular">
+                {{ lang === 'ja' ? recordCareFreshness(rec).labelJa : recordCareFreshness(rec).labelEn }}
+              </strong>
+            </div>
+            <div class="care-meter-track">
+              <div class="care-meter-fill" :class="recordCareFreshness(rec).tone" :style="{ width: `${recordCareFreshness(rec).pct}%` }"></div>
+            </div>
+          </div>
+
+          <!-- DOMAIN HIGHLIGHT CALLOUT (Medical Triage / Plant Notes / Booking Slot / Field Issue) -->
+          <div
+            v-if="highlightFieldObj && rec[highlightFieldObj.slug] && rec[highlightFieldObj.slug] !== '🔒 職員専用'"
+            class="domain-callout"
+            :class="`callout-${appType}`"
+          >
+            <span class="callout-kicker">{{ highlightFieldObj.label }}</span>
+            <p class="callout-body">{{ rec[highlightFieldObj.slug] }}</p>
           </div>
 
           <dl class="field-list">
             <template v-for="f in (spec?.fields || [])" :key="f.slug">
               <div
-                v-if="f.slug !== spec?.primaryDisplayField && f.slug !== spec?.districtField && f.slug !== statusField?.slug && !isPhotoField(f)"
+                v-if="
+                  f.slug !== spec?.primaryDisplayField &&
+                  f.slug !== spec?.districtField &&
+                  f.slug !== statusField?.slug &&
+                  !isPhotoField(f) &&
+                  f.slug !== dateTrackerField?.slug &&
+                  !(highlightFieldObj && f.slug === highlightFieldObj.slug && rec[f.slug] && rec[f.slug] !== '🔒 職員専用')
+                "
                 class="field-row"
               >
                 <dt>{{ f.label }}</dt>
@@ -856,6 +1269,31 @@ onUnmounted(() => {
               </div>
             </template>
           </dl>
+
+          <!-- PRIMARY 1-TAP DOMAIN HERO ACTION (Park Watering "💧 今すぐ水やり完了を記録" / Booking Toggle) -->
+          <div v-if="isStaffUnlocked && appType === 'care-tracker' && statusField" class="hero-action-wrap no-print">
+            <button
+              type="button"
+              class="btn btn-primary hero-action-btn"
+              :disabled="updatingId === rec.id"
+              @click="runHeroCareAction(rec)"
+            >
+              {{ lang === 'ja' ? (appUi.quickActionLabelJa || '✓ 本日の対応完了を記録') : (appUi.quickActionLabelEn || '✓ Log Completed Today') }}
+            </button>
+          </div>
+          <div v-else-if="isStaffUnlocked && appType === 'booking-board' && statusField" class="hero-action-wrap no-print">
+            <button
+              type="button"
+              class="btn hero-action-btn"
+              :class="statusTone(rec[statusField.slug]) === 'success' ? 'btn-primary' : 'btn-secondary'"
+              :disabled="updatingId === rec.id"
+              @click="toggleBookingStatus(rec)"
+            >
+              {{ statusTone(rec[statusField.slug]) === 'success'
+                ? (lang === 'ja' ? '利用開始にする（予約確定）' : 'Check Out / Book Now')
+                : (lang === 'ja' ? '返却・予約可に戻す' : 'Return / Mark Available') }}
+            </button>
+          </div>
 
           <!-- 1-Tap Tactile Status Buttons (Staff Mode) -->
           <div v-if="isStaffUnlocked && statusField" class="status-actions no-print">
@@ -1650,7 +2088,324 @@ onUnmounted(() => {
   display: none;
 }
 
+/* === Purpose-Built Domain KPI Strip, Quartier Board & Tailored Cards === */
+.domain-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.kpi-tile {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.kpi-tile.interactive {
+  cursor: pointer;
+}
+.kpi-tile.interactive:hover {
+  border-color: var(--brand);
+  transform: translateY(-1px);
+}
+.kpi-tile.active {
+  border-color: var(--brand);
+  background: var(--brand-tint);
+}
+.kpi-tile.urgent.hasAlert {
+  border-color: var(--hanko-border);
+  background: var(--hanko-tint);
+}
+.kpi-tile.urgent.hasAlert .kpi-val {
+  color: var(--hanko);
+}
+.kpi-tile.warn.hasAlert {
+  border-color: var(--warning-border);
+  background: var(--warning-tint);
+}
+.kpi-tile.warn.hasAlert .kpi-val {
+  color: var(--warning);
+}
+.kpi-head-flex {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.kpi-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.kpi-val {
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.15;
+  color: var(--text);
+}
+.kpi-val small {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  margin-left: 2px;
+}
+.kpi-sub {
+  font-size: 11px;
+  color: var(--text-2);
+}
+.kpi-progress-track {
+  margin-top: 4px;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--surface-muted);
+  overflow: hidden;
+}
+.kpi-progress-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--success);
+  transition: width 0.3s ease;
+}
+.age-chip-bar {
+  display: inline-flex;
+  gap: 2px;
+}
+.age-mini-btn {
+  border: 1px solid var(--border);
+  background: var(--canvas);
+  color: var(--text-2);
+  border-radius: 6px;
+  padding: 1px 5px;
+  font-size: 10px;
+  font-weight: 700;
+}
+.age-mini-btn.active {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #ffffff;
+}
+
+.quartier-board {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.quartier-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.quartier-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+.clear-filters-btn {
+  border: none;
+  background: transparent;
+  color: var(--brand);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.quartier-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.quartier-card {
+  border: 1px solid var(--border);
+  background: var(--canvas);
+  border-radius: 11px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.quartier-card:hover {
+  border-color: var(--brand-border);
+}
+.quartier-card.active {
+  border-color: var(--brand);
+  background: var(--brand-tint);
+  box-shadow: 0 0 0 1.5px var(--brand);
+}
+.quartier-card.urgent {
+  border-color: var(--hanko-border);
+}
+.q-card-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+.q-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.q-total {
+  font-size: 12.5px;
+  color: var(--text-2);
+  flex-shrink: 0;
+}
+.q-bar-track {
+  height: 5px;
+  border-radius: 99px;
+  background: var(--surface-muted);
+  display: flex;
+  overflow: hidden;
+}
+.q-bar-done { background: var(--success); }
+.q-bar-prog { background: #d97706; }
+.q-bar-urg { background: var(--hanko); }
+.q-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+.q-urg-txt { color: var(--hanko); font-weight: 700; }
+.q-warn-txt { color: var(--warning); font-weight: 700; }
+.q-done-txt { color: var(--success); font-weight: 600; }
+
+.record-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.age-pill {
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: var(--surface-muted);
+  color: var(--text-2);
+}
+.age-pill.senior {
+  background: var(--warning-tint);
+  color: var(--warning);
+  border: 1px solid var(--warning-border);
+}
+.record-card.card-urgent {
+  border-color: var(--hanko-border);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--hanko) 20%, transparent);
+}
+.record-card.card-booking-avail {
+  border-top: 3px solid var(--success);
+}
+.care-freshness-box {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.care-freshness-box.success {
+  background: var(--success-tint);
+  border-color: var(--success-border);
+}
+.care-freshness-box.warn {
+  background: var(--warning-tint);
+  border-color: var(--warning-border);
+}
+.care-freshness-box.danger {
+  background: var(--hanko-tint);
+  border-color: var(--hanko-border);
+}
+.care-fresh-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.care-fresh-label { color: var(--text-2); font-weight: 600; }
+.care-fresh-val { color: var(--text); font-size: 12px; }
+.care-freshness-box.danger .care-fresh-val { color: var(--hanko); }
+.care-freshness-box.success .care-fresh-val { color: var(--success); }
+.care-meter-track {
+  height: 6px;
+  border-radius: 99px;
+  background: rgb(0 0 0 / 8%);
+  overflow: hidden;
+}
+.care-meter-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.3s ease;
+}
+.care-meter-fill.success { background: var(--success); }
+.care-meter-fill.ok { background: #1f6448; }
+.care-meter-fill.warn { background: #d97706; }
+.care-meter-fill.danger { background: var(--hanko); }
+
+.domain-callout {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--canvas);
+  border: 1px solid var(--border);
+}
+.domain-callout.callout-evacuation-command {
+  background: var(--warning-tint);
+  border-color: var(--warning-border);
+}
+.domain-callout.callout-booking-board {
+  background: var(--brand-tint);
+  border-color: var(--brand-border);
+}
+.callout-kicker {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.callout-body {
+  margin: 2px 0 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--text);
+}
+.hero-action-wrap {
+  padding-top: 4px;
+}
+.hero-action-btn {
+  width: 100%;
+  justify-content: center;
+  font-size: 13.5px;
+  padding: 9px 12px;
+}
+
 @media (max-width: 640px) {
+  .domain-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .quartier-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .records-grid {
     grid-template-columns: 1fr;
   }

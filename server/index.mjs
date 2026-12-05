@@ -14,6 +14,7 @@ import {
   getActiveProviders,
   getLastUsedProvider,
   getSovereigntyTelemetry,
+  generateAppLogo,
   ideateAppFromPrompt,
   generateGuidedQuestions,
   compileCivicSpec,
@@ -710,6 +711,24 @@ export function createServer(options = {}) {
         });
       }
 
+      // === Step 1C: Real On-Demand AI Bespoke App Logo Generation ===
+      if (method === 'POST' && pathname === '/api/factory/generate-logo') {
+        if (!checkIdeateRateLimit(getRateLimitKey(req, 'ideate'))) {
+          return sendJson(res, 429, { error: 'Too many requests — please wait a moment.' });
+        }
+        const body = await readJsonBody(req);
+        const logoRes = await generateAppLogo({
+          titleJa: String(body.titleJa || '').slice(0, 60),
+          titleEn: String(body.titleEn || '').slice(0, 80),
+          departmentJa: String(body.departmentJa || '').slice(0, 40),
+          problemText: String(body.problemText || '').slice(0, 200),
+          accentColor: String(body.accentColor || '#1F6448'),
+          appType: String(body.appType || 'care-tracker'),
+          forceReplay: forceReplayMode,
+        });
+        return sendJson(res, 200, logoRes);
+      }
+
       // === Step 1B: Prompt-Only App Ideation (NO Excel required — "I need something to water my city's plants") ===
       if (method === 'POST' && pathname === '/api/factory/ideate') {
         if (!checkIdeateRateLimit(getRateLimitKey(req, 'ideate'))) {
@@ -743,6 +762,7 @@ export function createServer(options = {}) {
             departmentEn: idea.departmentEn,
             statusFieldLabel: idea.statusFieldLabel,
             statusOptions: idea.statusOptions,
+            ui: idea.ui || null,
             sourceMode: idea.mode,
             sourceProvider: idea.provider,
           },
@@ -763,6 +783,7 @@ export function createServer(options = {}) {
           titleEn: idea.titleEn,
           departmentJa: idea.departmentJa,
           departmentEn: idea.departmentEn,
+          ui: idea.ui || null,
           columns: idea.columns,
           previewRows: idea.rows,
           mascotIntroJa: idea.mascotIntroJa,
