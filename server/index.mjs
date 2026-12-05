@@ -7,12 +7,13 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import QRCode from 'qrcode';
 
-import { parseKamiExcel } from './kami-excel.mjs';
+import { parseKamiExcel, scrubPromptPii } from './kami-excel.mjs';
 import { listBrainDocs, getGbrainStatus, queryBrain, getDocWithGraph } from './gbrain-bridge.mjs';
 import {
   setRuntimeKeys,
   getActiveProviders,
   getLastUsedProvider,
+  ideateAppFromPrompt,
   generateGuidedQuestions,
   compileCivicSpec,
   autoHardenSpec,
@@ -37,6 +38,7 @@ import {
   rollbackApp,
 } from './app-runtime.mjs';
 import { runRedTeamProbes } from './redteam.mjs';
+import { TOWN_PROFILE, ensureSakuragawaTownSeeded } from './seed-town.mjs';
 
 const PORT = Number(process.env.PORT || 3150);
 let runtimePublicUrl = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
@@ -55,8 +57,34 @@ function verifyManagerRequest(req) {
 // (prevents Tailscale-proxied 127.0.0.1 callers from spoofing probe or rate-limit headers!)
 const INTERNAL_PROBE_TOKEN = crypto.randomBytes(24).toString('hex');
 
-// Ephemeral in-memory staging sessions for uploaded/parsed spreadsheets (local only, never sent to cloud)
+// Ephemeral in-memory staging sessions (local only, never sent to cloud; bounded to 50 & 30 min TTL)
 const importSessions = new Map();
+function saveImportSession(sessionId, payload) {
+  const now = Date.now();
+  for (const [k, v] of importSessions.entries()) {
+    if (now - (v._createdAt || 0) > 30 * 60_000) importSessions.delete(k);
+  }
+  while (importSessions.size >= 50) {
+    const oldest = importSessions.keys().next().value;
+    if (oldest) importSessions.delete(oldest);
+    else break;
+  }
+  importSessions.set(sessionId, { ...payload, _createdAt: now });
+}
+
+// Lightweight rate limiter for prompt ideation (20 requests / min per client)
+const ideateAttempts = new Map();
+function checkIdeateRateLimit(clientKey) {
+  const now = Date.now();
+  const entry = ideateAttempts.get(clientKey);
+  if (!entry || now - entry.windowStart > 60_000) {
+    ideateAttempts.set(clientKey, { count: 1, windowStart: now });
+    return true;
+  }
+  if (entry.count >= 20) return false;
+  entry.count++;
+  return true;
+}
 
 // Runtime-enforced per-client PIN brute-force rate limiter (ALWAYS ON — AI spec cannot disable it!)
 const pinAttempts = new Map();
@@ -67,11 +95,20 @@ function isInternalProbe(req) {
   return crypto.timingSafeEqual(Buffer.from(hdr), Buffer.from(INTERNAL_PROBE_TOKEN));
 }
 
+function isLoopbackAddress(addr) {
+  const a = String(addr || '');
+  return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
+}
+
 function getRateLimitKey(req, bucket = 'clerk') {
   if (isInternalProbe(req) && req.headers['x-probe-client']) {
     return `${bucket}:probe:${String(req.headers['x-probe-client'])}`;
   }
-  const identity = req.headers['tailscale-user-login'] || req.socket?.remoteAddress || 'unknown';
+  const remote = req.socket?.remoteAddress || 'unknown';
+  const identity =
+    isLoopbackAddress(remote) && req.headers['tailscale-user-login']
+      ? req.headers['tailscale-user-login']
+      : remote;
   return `${bucket}:${String(identity)}`;
 }
 
@@ -284,6 +321,7 @@ export function createServer(options = {}) {
         const tsInfo = detectTailscaleHttpsUrl(boundPort);
         return sendJson(res, 200, {
           name: 'MachiBox',
+          town: TOWN_PROFILE,
           nodeVersion: process.versions.node,
           port: boundPort,
           lanIp: detectLanIp(),
@@ -341,10 +379,126 @@ export function createServer(options = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/brain/query') {
-        const q = url.searchParams.get('q') || '';
+        const q = scrubPromptPii(url.searchParams.get('q') || '', 300);
         const limit = Number(url.searchParams.get('limit') || 6);
         const result = await queryBrain(q, limit);
         return sendJson(res, 200, result);
+      }
+
+      // === Goal-First Curated Town Proposals (quietly powered by GBrain's 12 playbooks) ===
+      if (method === 'GET' && pathname === '/api/brain/proposals') {
+        const brainData = listBrainDocs();
+        const bySlug = new Map(brainData.useCases.map((u) => [u.slug, u]));
+        const featured = [
+          {
+            id: 'plant-watering',
+            icon: 'leaf',
+            mode: 'prompt',
+            brainSlug: 'use-cases/08-park-green-space-watering',
+            titleJa: '公園・街路樹の水やり当番',
+            titleEn: 'Park & Street Plant Watering',
+            subtitleJa: '花壇や街路樹の水やり記録をスマホから1タップで共有',
+            subtitleEn: 'Track daily watering for parks, planters, and trees from phones',
+            departmentJa: '都市緑化・公園課',
+            departmentEn: 'Parks & Greenery',
+            starterPromptJa: '町の公園や花壇、街路樹の水やり当番をスマホで記録したいです。天気や水切れのメモも残せるように。',
+            starterPromptEn: "I need something to water my city's plants and park flowerbeds, with watering status and dry-soil notes.",
+          },
+          {
+            id: 'evacuation-roster',
+            icon: 'shield',
+            mode: 'excel',
+            sampleId: 'evacuation',
+            brainSlug: 'use-cases/01-evacuation-roster',
+            titleJa: '避難行動要支援者名簿',
+            titleEn: 'Evacuation-Assistance Roster',
+            subtitleJa: 'Excel名簿からマイナンバーを自動除去し、停電時も動く現場名簿に',
+            subtitleEn: 'Turn messy roster spreadsheets into an offline-ready field app',
+            departmentJa: '防災福祉課',
+            departmentEn: 'Disaster & Welfare',
+            starterPromptJa: '災害時に高齢・要介護住民を現場で支援するための名簿を、停電でもスマホで安全に確認・更新できるようにしたいです。',
+            starterPromptEn: 'Turn our evacuation-assistance spreadsheet into an offline mobile roster with strict privacy protection.',
+          },
+          {
+            id: 'road-repair',
+            icon: 'lamp',
+            mode: 'excel',
+            sampleId: 'roads',
+            brainSlug: 'use-cases/02-road-streetlight-repair',
+            titleJa: '道路・街灯の修繕記録',
+            titleEn: 'Road & Streetlight Repairs',
+            subtitleJa: '住民からの修繕依頼を現場スマホで受付から完了まで管理',
+            subtitleEn: 'Log streetlight and road fixes on site while keeping caller numbers private',
+            departmentJa: '建設管理課',
+            departmentEn: 'Public Works',
+            starterPromptJa: '街灯切れや道路の穴の修繕依頼を現場からスマホで更新できるようにしたいです。',
+            starterPromptEn: 'Track citizen streetlight and road repair reports from field phones without exposing caller numbers.',
+          },
+          {
+            id: 'wildlife-watch',
+            icon: 'paw',
+            mode: 'prompt',
+            brainSlug: 'use-cases/09-wildlife-sightings-bear-watch',
+            titleJa: 'クマ・野生動物の出没記録',
+            titleEn: 'Wildlife & Bear Sightings',
+            subtitleJa: '通学路や山際の目撃情報を地区ごとに整理し、パトロール状況を共有',
+            subtitleEn: 'Coordinate bear and wildlife sighting patrols by neighborhood',
+            departmentJa: '農林環境課',
+            departmentEn: 'Forestry & Wildlife',
+            starterPromptJa: '町内のクマやイノシシの目撃情報とパトロール状況を職員と猟友会で共有したいです。',
+            starterPromptEn: 'I need a simple log for bear and wildlife sightings so staff can coordinate neighborhood patrols.',
+          },
+          {
+            id: 'snow-removal',
+            icon: 'snow',
+            mode: 'prompt',
+            brainSlug: 'use-cases/10-snow-removal-dispatch',
+            titleJa: '除雪・路面凍結パトロール',
+            titleEn: 'Snow & Ice Patrol',
+            subtitleJa: '早朝の除雪ルート進捗と凍結注意箇所を現場から即報告',
+            subtitleEn: 'Track early-morning plow routes and icy road checkpoints',
+            departmentJa: '建設除雪対策室',
+            departmentEn: 'Winter Road Crew',
+            starterPromptJa: '冬の早朝除雪ルートの進捗と、通学路の路面凍結チェックをスマホで管理したいです。',
+            starterPromptEn: 'I need an early-morning snow removal and icy road dispatch tracker for town crews.',
+          },
+          {
+            id: 'facility-booking',
+            icon: 'key',
+            mode: 'prompt',
+            brainSlug: 'use-cases/12-facility-public-vehicle-booking',
+            titleJa: '公民館・公用車の予約',
+            titleEn: 'Community Hall & Town Van',
+            subtitleJa: '紙の予約台帳をやめて、空き状況と鍵の受け渡しをすっきり管理',
+            subtitleEn: 'Replace paper calendars for community rooms and town vehicles',
+            departmentJa: '総務管財課',
+            departmentEn: 'General Affairs',
+            starterPromptJa: '公民館の部屋と公用車の予約・鍵の受け渡しを職員みんなで見られるようにしたいです。',
+            starterPromptEn: 'I need a calm booking tracker for community hall rooms and town hall vehicles.',
+          },
+        ].map((p) => {
+          const doc = bySlug.get(p.brainSlug);
+          return {
+            ...p,
+            brainMatched: Boolean(doc),
+            brainTitle: doc?.title || null,
+          };
+        });
+
+        const allPlaybooks = brainData.useCases.map((u) => ({
+          slug: u.slug,
+          title: u.title,
+          category: u.category,
+          piiLevel: u.piiLevel,
+          offlineRequired: u.offlineRequired,
+          excerpt: u.excerpt.slice(0, 140),
+        }));
+
+        return sendJson(res, 200, {
+          town: TOWN_PROFILE,
+          featured,
+          allPlaybooks,
+        });
       }
 
       // === Step 1: Local Kami-Excel Import (Sample or Uploaded .xlsx/.csv) ===
@@ -357,7 +511,7 @@ export function createServer(options = {}) {
         const buf = fs.readFileSync(sample.file);
         const parsed = parseKamiExcel(buf, sample.filename);
         const sessionId = `imp_${Date.now().toString(36)}`;
-        importSessions.set(sessionId, parsed);
+        saveImportSession(sessionId, parsed);
         return sendJson(res, 200, {
           sessionId,
           sampleMeta: {
@@ -381,7 +535,7 @@ export function createServer(options = {}) {
         const buf = Buffer.from(body.base64, 'base64');
         const parsed = parseKamiExcel(buf, body.filename || 'uploaded.xlsx');
         const sessionId = `imp_${Date.now().toString(36)}`;
-        importSessions.set(sessionId, parsed);
+        saveImportSession(sessionId, parsed);
         return sendJson(res, 200, {
           sessionId,
           stats: parsed.stats,
@@ -392,15 +546,77 @@ export function createServer(options = {}) {
         });
       }
 
+      // === Step 1B: Prompt-Only App Ideation (NO Excel required — "I need something to water my city's plants") ===
+      if (method === 'POST' && pathname === '/api/factory/ideate') {
+        if (!checkIdeateRateLimit(getRateLimitKey(req, 'ideate'))) {
+          return sendJson(res, 429, { error: 'Too many requests — please wait a moment.' });
+        }
+        const body = await readJsonBody(req);
+        const rawPrompt = String(body.problemText || '').trim();
+        if (!rawPrompt) return sendJson(res, 400, { error: 'Please describe what your town needs' });
+        // Scrub any accidental resident PII BEFORE GBrain embedding or cloud LLM calls!
+        const problemText = scrubPromptPii(rawPrompt, 500);
+        const brainRes = await queryBrain(problemText, 5);
+        const idea = await ideateAppFromPrompt({
+          problemText,
+          brainHits: brainRes.results,
+          forceReplay: forceReplayMode,
+        });
+
+        const sessionId = `idea_${Date.now().toString(36)}`;
+        const schemaSummaryForLLM = {
+          filename: `${idea.slug}.generated`,
+          sheetName: 'StarterData',
+          rowCount: idea.rows.length,
+          columns: idea.columns,
+          blockedColumns: [],
+          customBlueprint: {
+            slug: idea.slug,
+            titleJa: idea.titleJa,
+            titleEn: idea.titleEn,
+            departmentJa: idea.departmentJa,
+            departmentEn: idea.departmentEn,
+            statusFieldLabel: idea.statusFieldLabel,
+            statusOptions: idea.statusOptions,
+            sourceMode: idea.mode,
+            sourceProvider: idea.provider,
+          },
+        };
+        saveImportSession(sessionId, {
+          stats: { filename: `${idea.slug} (prompt)`, totalRows: idea.rows.length },
+          columns: idea.columns,
+          blockedColumns: [],
+          rows: idea.rows,
+          schemaSummaryForLLM,
+        });
+
+        return sendJson(res, 200, {
+          sessionId,
+          mode: idea.mode,
+          provider: idea.provider,
+          titleJa: idea.titleJa,
+          titleEn: idea.titleEn,
+          departmentJa: idea.departmentJa,
+          departmentEn: idea.departmentEn,
+          columns: idea.columns,
+          previewRows: idea.rows,
+          mascotIntroJa: idea.mascotIntroJa,
+          mascotIntroEn: idea.mascotIntroEn,
+          questions: idea.questions,
+          brainContext: brainRes,
+        });
+      }
+
       // === Step 2: Guided 3 Questions (GBrain + Masked Schema ONLY) ===
       if (method === 'POST' && pathname === '/api/factory/questions') {
         const body = await readJsonBody(req);
         const session = importSessions.get(body.sessionId);
         if (!session) return sendJson(res, 404, { error: 'Import session expired; please re-load Excel' });
-        const brainRes = await queryBrain(`${session.stats.filename} ${body.problemText || ''} 避難 個人情報 マイナンバー`, 5);
+        const safeProblem = scrubPromptPii(body.problemText || '', 500);
+        const brainRes = await queryBrain(`${session.stats.filename} ${safeProblem} 避難 個人情報 マイナンバー`, 5);
         const qRes = await generateGuidedQuestions({
           schemaSummary: session.schemaSummaryForLLM,
-          problemText: body.problemText || '',
+          problemText: safeProblem,
           brainHits: brainRes.results,
           forceReplay: forceReplayMode,
         });
@@ -412,10 +628,11 @@ export function createServer(options = {}) {
         const body = await readJsonBody(req);
         const session = importSessions.get(body.sessionId);
         if (!session) return sendJson(res, 404, { error: 'Import session expired; please re-load Excel' });
-        const brainRes = await queryBrain(`${session.stats.filename} ${body.problemText || ''}`, 5);
+        const safeProblem = scrubPromptPii(body.problemText || '', 500);
+        const brainRes = await queryBrain(`${session.stats.filename} ${safeProblem}`, 5);
         const compiled = await compileCivicSpec({
           schemaSummary: session.schemaSummaryForLLM,
-          problemText: body.problemText || '',
+          problemText: safeProblem,
           answers: body.answers || {},
           theme: body.theme || 'civic-paper',
           brainHits: brainRes.results,
@@ -433,7 +650,7 @@ export function createServer(options = {}) {
         return sendJson(res, 200, {
           mode: compiled.mode,
           provider: compiled.provider,
-          spec: sanitizeSpecForClient(compiled.spec),
+          spec: sanitizeSpecForClient(getAppSpec(summary.slug)),
           summary,
           brainContext: brainRes,
         });
@@ -530,7 +747,7 @@ export function createServer(options = {}) {
         return sendJson(res, 200, { apps: listApps() });
       }
 
-      const appSummaryMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/summary$/);
+      const appSummaryMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/(?:summary|detail)$/);
       if (method === 'GET' && appSummaryMatch) {
         const slug = appSummaryMatch[1];
         const summary = getAppSummary(slug);
@@ -538,7 +755,7 @@ export function createServer(options = {}) {
         const spec = sanitizeSpecForClient(getAppSpec(slug));
         const baseUrl = getEffectiveAppBaseUrl(req, boundPort);
         const appUrl = `${baseUrl}/a/${slug}`;
-        const qrDataUrl = await QRCode.toDataURL(appUrl, { width: 280, margin: 2, color: { dark: '#1B2A4A', light: '#FFFFFF' } });
+        const qrDataUrl = await QRCode.toDataURL(appUrl, { width: 280, margin: 2, color: { dark: '#1C2822', light: '#FFFFFF' } });
         return sendJson(res, 200, {
           summary,
           spec,
@@ -547,6 +764,27 @@ export function createServer(options = {}) {
           qrDataUrl,
           auditLog: getAuditLog(slug, 30),
         });
+      }
+
+      const qrImgMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/qr$/);
+      if (method === 'GET' && qrImgMatch) {
+        const slug = qrImgMatch[1];
+        if (!getAppSpec(slug)) return sendJson(res, 404, { error: 'App not found' });
+        const baseUrl = getEffectiveAppBaseUrl(req, boundPort);
+        const appUrl = `${baseUrl}/a/${slug}`;
+        const pngBuf = await QRCode.toBuffer(appUrl, {
+          type: 'png',
+          width: 280,
+          margin: 1,
+          color: { dark: '#1C2822', light: '#FFFFFF' },
+        });
+        setSecurityHeaders(res, false);
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Cache-Control': 'no-cache',
+        });
+        res.end(pngBuf);
+        return;
       }
 
       const manifestMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/manifest\.webmanifest$/);
@@ -563,10 +801,10 @@ export function createServer(options = {}) {
             start_url: `/a/${spec.slug}`,
             scope: `/a/${spec.slug}`,
             display: 'standalone',
-            background_color: '#FAF7F2',
-            theme_color: '#1B2A4A',
+            background_color: '#F7F6F2',
+            theme_color: '#1F6448',
             icons: [
-              { src: '/mascots/machibako-happy.png', sizes: '512x512', type: 'image/png' },
+              { src: '/mascots/sakuragawa-crest.png', sizes: '512x512', type: 'image/png' },
             ],
           })
         );
@@ -787,6 +1025,10 @@ export function createServer(options = {}) {
 
 // Start directly when executed as main entry point
 if (import.meta.url === `file://${process.argv[1]}`) {
+  const seeded = ensureSakuragawaTownSeeded();
+  if (seeded.length > 0) {
+    console.log(`[MachiBox] Seeded Sakuragawa Town (桜川町) SQLite apps: ${seeded.join(', ')}`);
+  }
   const server = createServer();
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[MachiBox] Running on http://localhost:${PORT} (LAN: http://${detectLanIp()}:${PORT})`);

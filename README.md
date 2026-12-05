@@ -1,7 +1,7 @@
 # MachiBox (まちボックス)
 
-**A Software Factory in a Box for Japanese Town Halls.**  
-Turn messy municipal *Kami-Excel* (`神Excel`) spreadsheets into security-verified, spec-driven **Vue 3 PWAs + local SQLite** running on a single **\$599 Mac Mini** inside City Hall — with **garrytan/gbrain (PGLite + pgvector)** municipal legal knowledge, **6 live HTTP & disk red-team probes**, a Japanese **Ringi / Kairan (`稟議書` / `回覧`) Hanko `承認`** deploy gate, and **shadow SQLite Day-2 migrations with 1-click rollback**.
+**A Calm Software Studio in a Box for Japanese Town Halls (`桜川町` / Sakuragawa Town).**  
+Start from a plain sentence (*"I need something to water my city's plants"*), one of 6 GBrain-backed town proposals, or a messy *Kami-Excel* (`神Excel`) spreadsheet — and watch **Machibako** work alongside you to build a security-verified, spec-driven **Vue 3 PWA + local SQLite** running on a **\$599 Mac Mini** inside City Hall, complete with **garrytan/gbrain (PGLite + pgvector)**, **6 live HTTP & disk security probes**, a Japanese **Ringi (`稟議書`) Hanko `承認`** deploy gate, and **shadow SQLite Day-2 updates with 1-click non-destructive undo**.
 
 > **Synthetic Data Notice:** All bundled sample spreadsheets (`sample-data/hinan-yoshien-meibo-kami-excel.xlsx`, `sample-data/road-repair-kami-excel.xlsx`) contain **100% synthetic resident records, phone numbers, addresses, and check-digit-valid synthetic My Numbers** for demonstration and testing only. Zero real citizen data is included.
 
@@ -14,11 +14,16 @@ Turn messy municipal *Kami-Excel* (`神Excel`) spreadsheets into security-verifi
 ```bash
 npm install
 npm run build
-npm run verify      # Runs all 8 hardened E2E verification gates (~3s)
-npm run start       # Launches MachiBox at http://localhost:3150
+npm run verify      # Runs all 10 hardened E2E verification gates (~4s)
+npm run start       # Seeds Sakuragawa Town (3 live SQLite apps) & launches http://localhost:3150
 ```
 
-Open **`http://localhost:3150`** in your browser. *(Demo PINs for local testing: Field Clerk PIN = `2026`, Manager Ringi Approval PIN = `8888` — strict separation of duties; both are SHA-256 hashed on disk and never exposed in public API responses or the public PWA UI.)*
+Open **`http://localhost:3150`** in your browser:
+* **`はじめる` (Let's Start):** Type any plain-language town request (*"I need something to water my city's plants"*), pick one of 6 GBrain-backed town proposals, or attach an optional Excel/CSV.
+* **`あなたのアプリ` (Your Apps):** Explore **Sakuragawa Town (`桜川町`)**, pre-seeded with 3 live local SQLite apps (`hinan-meibo`, `road-repair`, `sakuragawa-facilities`), live QR codes, phone preview, and plain-language Day-2 updates.
+* **`技術仕様` / `自治体ナレッジ（GBrain）`:** Tucked discreetly in the footer & gear icon so judges can inspect `civic-spec.json`, redacted live probe commands, and the 17-page PGLite GBrain graph without cluttering the clerk UI.
+
+*(Demo PINs for local testing: Field Clerk PIN = `2026`, Manager Ringi Approval PIN = `8888` — strict separation of duties; both are SHA-256 hashed on disk and never exposed in public API responses or the public PWA UI.)*
 
 * **Zero-Key Replay Mode (Default when `.env` has no keys):** Every pipeline step—Kami-Excel parsing, local My Number check-digit refusal, isolated SQLite provisioning, 6 real HTTP & disk security probes (`RED → fix → 6/6 GREEN`), Ringi `承認` stamp deploy, standalone per-app PWA + QR code, `VACUUM INTO` shadow DB migration, and 1-click rollback—runs **100% locally** with clearly labeled Replay Mode for LLM calls.
 * **Live LLM Mode:** Copy `.env.example` to `.env` and add **any one** key (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY`), or paste a runtime key in the UI **Keys/QR** settings modal.

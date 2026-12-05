@@ -1,6 +1,5 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue';
-import MachibakoSays from '../components/MachibakoSays.vue';
 
 const props = defineProps({
   slug: { type: String, required: true },
@@ -22,79 +21,105 @@ const simulateOffline = ref(false);
 const effectivelyOffline = computed(() => isOffline.value || simulateOffline.value);
 const usedOfflineCache = ref(false);
 const offlineQueue = ref([]);
-const QUEUE_KEY = computed(() => `machibox_queue_${props.slug}`);
 
 const search = ref('');
 const selectedDistrict = ref('');
+const selectedStatusFilter = ref('');
 const showAddModal = ref(false);
 const newRecord = ref({});
-const saveMsg = ref('');
 const saveError = ref('');
 const updatingId = ref(null);
+const toast = ref('');
 
 const CACHE_KEY = computed(() => `machibox_cache_${props.slug}_${role.value}`);
-
+const QUEUE_KEY = computed(() => `machibox_queue_${props.slug}`);
 const themeClass = computed(() => `theme-${spec.value?.theme || 'civic-paper'}`);
+
+const KANJI_NUM = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+function districtSortKey(label) {
+  const s = String(label || '');
+  const m = s.match(/第([一二三四五六七八九十\d]+)/);
+  if (m) {
+    const n = KANJI_NUM[m[1]] ?? Number(m[1]);
+    if (!Number.isNaN(n)) return n;
+  }
+  return 999;
+}
 
 const districts = computed(() => {
   const df = spec.value?.districtField;
   if (!df) return [];
-  const set = new Set(records.value.map((r) => r[df]).filter(Boolean));
-  return [...set];
-});
-
-const filteredRecords = computed(() => {
-  return records.value.filter((r) => {
-    if (selectedDistrict.value && spec.value?.districtField && r[spec.value.districtField] !== selectedDistrict.value) {
-      return false;
-    }
-    if (search.value.trim()) {
-      const q = search.value.trim().toLowerCase();
-      return Object.values(r).some((v) => String(v ?? '').toLowerCase().includes(q));
-    }
-    return true;
+  return [...new Set(records.value.map((r) => r[df]).filter(Boolean))].sort((a, b) => {
+    const ka = districtSortKey(a);
+    const kb = districtSortKey(b);
+    if (ka !== kb) return ka - kb;
+    return String(a).localeCompare(String(b), 'ja');
   });
 });
 
-const statusField = computed(() => spec.value?.fields?.find((f) => f.slug === 'evacuation_status' || f.slug === 'status'));
+const statusField = computed(() =>
+  spec.value?.fields?.find((f) => f.slug === 'evacuation_status' || f.slug === 'status')
+);
 
-const mascotLine = computed(() => {
+const isSensitiveRoster = computed(() =>
+  (spec.value?.fields || []).some((f) => f.pii === 'sensitive_health' || f.publicVisibility === 'clerk_only')
+);
+
+function urgencyRank(rec) {
+  if (!statusField.value) return 5;
+  const s = String(rec[statusField.value.slug] || '');
+  if (/緊急|要警戒|枯れ|乾燥/.test(s)) return 0;
+  if (/未確認|未実施|受付済|目撃/.test(s)) return 1;
+  if (/向かい|中|パトロール|利用中/.test(s)) return 2;
+  if (/完了|済|予約可/.test(s)) return 3;
+  return 2;
+}
+
+const filteredRecords = computed(() => {
+  return records.value
+    .filter((r) => {
+      if (selectedDistrict.value && spec.value?.districtField && r[spec.value.districtField] !== selectedDistrict.value) {
+        return false;
+      }
+      if (selectedStatusFilter.value && statusField.value && r[statusField.value.slug] !== selectedStatusFilter.value) {
+        return false;
+      }
+      if (search.value.trim()) {
+        const q = search.value.trim().toLowerCase();
+        return Object.values(r).some((v) => String(v ?? '').toLowerCase().includes(q));
+      }
+      return true;
+    })
+    .slice()
+    .sort((a, b) => urgencyRank(a) - urgencyRank(b));
+});
+
+const whisperNote = computed(() => {
   if (effectivelyOffline.value) {
     return lang.value === 'ja'
-      ? {
-          headline: 'ネットなしでも動きますばこ！',
-          say: offlineQueue.value.length
-            ? `ローカルキャッシュで稼働中ですばこ。未送信の更新 ${offlineQueue.value.length}件は通信が戻りしだい自動で同期しますばこ！`
-            : '地震などで通信が切れても、現場のスマホだけで名簿の確認と安否更新ができますばこ。',
-        }
-      : {
-          headline: 'Zero internet? Still running!',
-          say: offlineQueue.value.length
-            ? `Running from local PWA cache. ${offlineQueue.value.length} queued field update(s) will auto-sync when network returns.`
-            : 'Even after a quake knocks out the web, cached records & field updates keep working locally.',
-        };
+      ? offlineQueue.value.length
+        ? `オフライン稼働中ですばこ。未送信の更新 ${offlineQueue.value.length}件は通信が戻りしだい自動で反映します。`
+        : '通信が切れても、手元の記録確認と状況更新ができますばこ。'
+      : offlineQueue.value.length
+        ? `Offline mode: ${offlineQueue.value.length} update(s) queued to sync when back online.`
+        : 'Working offline from local device cache.';
   }
   if (role.value === 'clerk' && pinVerified.value) {
     return lang.value === 'ja'
-      ? {
-          headline: 'おつかれさまです！職員モードですばこ！',
-          say: 'この名簿はPINを知っている職員さんだけが見られますばこ。1タップで安否状況を更新できますよ。',
-        }
-      : {
-          headline: 'Clerk mode verified!',
-          say: 'Only staff with the Clerk PIN can view full resident details. Tap any status to save locally.',
-        };
+      ? '職員モードですばこ。下のボタンから1タップで状況を更新できます。'
+      : 'Staff mode active. Tap any status button below to save updates.';
   }
   return lang.value === 'ja'
-    ? {
-        headline: '個人情報はしっかり隠していますばこ！',
-        say: '公開画面ではお名前・お電話・医療情報を自動で隠していますばこ。担当職員さんは右上からPINで開いてください。',
-      }
-    : {
-        headline: 'Citizen PII auto-masked!',
-        say: 'Public view masks names, phones & sensitive care details. Authorized staff can unlock with Clerk PIN.',
-      };
+    ? '個人情報を伏せ字で保護しています。連絡先の確認や更新は「職員」から開いてくださいねばこ。'
+    : 'Personal contact details are masked here. Switch to Staff to view and update.';
 });
+
+function showToast(msg) {
+  toast.value = msg;
+  setTimeout(() => {
+    if (toast.value === msg) toast.value = '';
+  }, 2400);
+}
 
 async function hashPinLocal(pin) {
   const text = `machibox_offline_v1:${props.slug}:${String(pin || '')}`;
@@ -103,7 +128,6 @@ async function hashPinLocal(pin) {
     const digest = await window.crypto.subtle.digest('SHA-256', buf);
     return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
   }
-  // Fallback deterministic hash for non-HTTPS LAN testing
   let h = 2166136261;
   for (let i = 0; i < text.length; i++) {
     h ^= text.charCodeAt(i);
@@ -112,16 +136,31 @@ async function hashPinLocal(pin) {
   return (h >>> 0).toString(16);
 }
 
+async function persistCache() {
+  try {
+    const pinHash = role.value === 'clerk' && pinVerified.value ? await hashPinLocal(clerkPin.value) : null;
+    localStorage.setItem(
+      CACHE_KEY.value,
+      JSON.stringify({ spec: spec.value, records: records.value, pinHash, cachedAt: new Date().toISOString() })
+    );
+  } catch {}
+}
+
+function saveQueue() {
+  try {
+    localStorage.setItem(QUEUE_KEY.value, JSON.stringify(offlineQueue.value));
+  } catch {}
+}
+
 async function fetchRecords() {
   loading.value = true;
   loadError.value = '';
   usedOfflineCache.value = false;
 
-  // When offline (real or simulated), strictly verify Clerk PIN against stored hash before unlocking cache!
   if (effectivelyOffline.value) {
     const cachedRaw = localStorage.getItem(CACHE_KEY.value);
     if (!cachedRaw) {
-      loadError.value = lang.value === 'ja' ? 'オフライン用キャッシュがまだありません。' : 'No offline cache available yet.';
+      loadError.value = lang.value === 'ja' ? 'オフライン用データがまだ保存されていません。' : 'No offline cache saved yet.';
       loading.value = false;
       return;
     }
@@ -130,7 +169,7 @@ async function fetchRecords() {
       const candidateHash = await hashPinLocal(clerkPin.value);
       if (!cached.pinHash || candidateHash !== cached.pinHash) {
         pinVerified.value = false;
-        pinError.value = lang.value === 'ja' ? 'PINが一致しません（オフライン認証拒否）' : 'Invalid Clerk PIN (offline verification rejected)';
+        pinError.value = lang.value === 'ja' ? 'PINが一致しません（オフライン認証拒否）' : 'Incorrect PIN (offline verification rejected)';
         showPinModal.value = true;
         loading.value = false;
         return;
@@ -161,8 +200,8 @@ async function fetchRecords() {
       pinVerified.value = false;
       pinError.value =
         res.status === 429
-          ? (lang.value === 'ja' ? 'PIN入力ミスの回数上限に達しました。少し待ってから再度お試しください。' : data.error)
-          : (lang.value === 'ja' ? '職員PINが正しくありません。' : 'Invalid Clerk PIN.');
+          ? (lang.value === 'ja' ? '入力ミスの回数上限に達しました。少し待ってから再度お試しください。' : data.error)
+          : (lang.value === 'ja' ? '職員PINが正しくありません。' : 'Incorrect Staff PIN.');
       showPinModal.value = true;
       loading.value = false;
       return;
@@ -178,7 +217,6 @@ async function fetchRecords() {
     }
     await persistCache();
   } catch (err) {
-    // Real network outage fallback — STILL enforces offline PIN hash check for clerk role!
     const cachedRaw = localStorage.getItem(CACHE_KEY.value);
     if (cachedRaw) {
       const cached = JSON.parse(cachedRaw);
@@ -186,7 +224,7 @@ async function fetchRecords() {
         const candidateHash = await hashPinLocal(clerkPin.value);
         if (!cached.pinHash || candidateHash !== cached.pinHash) {
           pinVerified.value = false;
-          pinError.value = lang.value === 'ja' ? 'PINが一致しません（オフライン認証拒否）' : 'Invalid Clerk PIN (offline check failed)';
+          pinError.value = lang.value === 'ja' ? 'PINが一致しません（オフライン認証拒否）' : 'Incorrect PIN (offline check)';
           showPinModal.value = true;
           loading.value = false;
           return;
@@ -202,6 +240,36 @@ async function fetchRecords() {
     }
   } finally {
     loading.value = false;
+  }
+}
+
+async function flushOfflineQueue() {
+  if (effectivelyOffline.value || offlineQueue.value.length === 0 || !pinVerified.value) return;
+  const remaining = [];
+  for (const item of offlineQueue.value) {
+    try {
+      const res = await fetch(`/api/apps/${props.slug}/records/${item.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'X-Clerk-Pin': clerkPin.value },
+        body: JSON.stringify(item.patch),
+      });
+      if (!res.ok) remaining.push(item);
+    } catch {
+      remaining.push(item);
+    }
+  }
+  offlineQueue.value = remaining;
+  saveQueue();
+  if (remaining.length === 0) {
+    await fetchRecords();
+    showToast(lang.value === 'ja' ? 'オフラインの記録を同期しました' : 'Synced offline updates');
+  }
+}
+
+async function toggleOfflineSim() {
+  simulateOffline.value = !simulateOffline.value;
+  if (!simulateOffline.value) {
+    await flushOfflineQueue();
   }
 }
 
@@ -227,106 +295,22 @@ async function submitPin() {
   await fetchRecords();
 }
 
-async function persistCache() {
-  try {
-    const pinHash = role.value === 'clerk' && pinVerified.value ? await hashPinLocal(clerkPin.value) : null;
-    localStorage.setItem(
-      CACHE_KEY.value,
-      JSON.stringify({ spec: spec.value, records: records.value, pinHash, cachedAt: new Date().toISOString() })
-    );
-  } catch {}
-}
-
-function saveQueue() {
-  try {
-    localStorage.setItem(QUEUE_KEY.value, JSON.stringify(offlineQueue.value));
-  } catch {}
-}
-
-async function flushOfflineQueue() {
-  if (effectivelyOffline.value || offlineQueue.value.length === 0 || !pinVerified.value) return;
-  const remaining = [];
-  for (const item of offlineQueue.value) {
-    try {
-      const res = await fetch(`/api/apps/${props.slug}/records/${item.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', 'X-Clerk-Pin': clerkPin.value },
-        body: JSON.stringify(item.patch),
-      });
-      if (!res.ok) remaining.push(item);
-    } catch {
-      remaining.push(item);
-    }
-  }
-  offlineQueue.value = remaining;
-  saveQueue();
-  if (remaining.length === 0) await fetchRecords();
-}
-
-async function toggleOfflineSim() {
-  simulateOffline.value = !simulateOffline.value;
-  if (!simulateOffline.value) {
-    await flushOfflineQueue();
-  }
-}
-
-async function quickUpdateStatus(record, newStatus) {
-  if (role.value !== 'clerk' || !pinVerified.value || !statusField.value) return;
-  const patch = { [statusField.value.slug]: newStatus };
-  if (effectivelyOffline.value) {
-    const idx = records.value.findIndex((r) => r.id === record.id);
-    if (idx !== -1) records.value[idx] = { ...records.value[idx], ...patch };
-    offlineQueue.value.push({ id: record.id, patch, queuedAt: new Date().toISOString() });
-    saveQueue();
-    await persistCache();
-    return;
-  }
-  updatingId.value = record.id;
-  try {
-    const res = await fetch(`/api/apps/${props.slug}/records/${record.id}`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Clerk-Pin': clerkPin.value,
-      },
-      body: JSON.stringify(patch),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Update failed');
-    const idx = records.value.findIndex((r) => r.id === record.id);
-    if (idx !== -1) records.value[idx] = data.record;
-    await persistCache();
-  } catch (err) {
-    // Graceful network-drop fallback into offline queue!
-    const idx = records.value.findIndex((r) => r.id === record.id);
-    if (idx !== -1) records.value[idx] = { ...records.value[idx], ...patch };
-    offlineQueue.value.push({ id: record.id, patch, queuedAt: new Date().toISOString() });
-    saveQueue();
-    await persistCache();
-  } finally {
-    updatingId.value = null;
-  }
-}
-
-async function updateCustomField(record, fieldSlug, value) {
+async function applyFieldPatch(record, patch) {
   if (role.value !== 'clerk' || !pinVerified.value) return;
-  const patch = { [fieldSlug]: value };
   if (effectivelyOffline.value) {
     const idx = records.value.findIndex((r) => r.id === record.id);
     if (idx !== -1) records.value[idx] = { ...records.value[idx], ...patch };
     offlineQueue.value.push({ id: record.id, patch, queuedAt: new Date().toISOString() });
     saveQueue();
     await persistCache();
+    showToast(lang.value === 'ja' ? '端末に一時保存しました（復旧時に自動同期）' : 'Saved locally — will sync when online');
     return;
   }
   updatingId.value = record.id;
   try {
     const res = await fetch(`/api/apps/${props.slug}/records/${record.id}`, {
       method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Clerk-Pin': clerkPin.value,
-      },
+      headers: { 'Content-Type': 'application/json', 'X-Clerk-Pin': clerkPin.value },
       body: JSON.stringify(patch),
     });
     const data = await res.json();
@@ -334,6 +318,11 @@ async function updateCustomField(record, fieldSlug, value) {
     const idx = records.value.findIndex((r) => r.id === record.id);
     if (idx !== -1) records.value[idx] = data.record;
     await persistCache();
+    if (data.conflictProtected) {
+      showToast(lang.value === 'ja' ? 'より新しい優先ステータスを保護しました' : 'Protected higher-priority status');
+    } else {
+      showToast(lang.value === 'ja' ? '更新を保存しました' : 'Saved');
+    }
   } catch {
     const idx = records.value.findIndex((r) => r.id === record.id);
     if (idx !== -1) records.value[idx] = { ...records.value[idx], ...patch };
@@ -345,9 +334,17 @@ async function updateCustomField(record, fieldSlug, value) {
   }
 }
 
+function quickUpdateStatus(record, newStatus) {
+  if (!statusField.value) return;
+  return applyFieldPatch(record, { [statusField.value.slug]: newStatus });
+}
+
+function updateCustomField(record, fieldSlug, value) {
+  return applyFieldPatch(record, { [fieldSlug]: value });
+}
+
 function openAddRecord() {
   saveError.value = '';
-  saveMsg.value = '';
   const blank = {};
   for (const f of spec.value?.fields || []) {
     blank[f.slug] = f.options?.[0] || '';
@@ -361,19 +358,35 @@ async function createNewRecord() {
   try {
     const res = await fetch(`/api/apps/${props.slug}/records`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Clerk-Pin': clerkPin.value,
-      },
+      headers: { 'Content-Type': 'application/json', 'X-Clerk-Pin': clerkPin.value },
       body: JSON.stringify(newRecord.value),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to save');
     records.value.unshift(data.record);
     showAddModal.value = false;
+    await persistCache();
+    showToast(lang.value === 'ja' ? '新しく登録しました' : 'Record added');
   } catch (err) {
     saveError.value = err.message;
   }
+}
+
+function formatMaskedDisplay(val) {
+  if (val === '🔒 職員専用') return lang.value === 'ja' ? '職員のみ表示' : 'Staff only';
+  return val || '—';
+}
+
+function isPhoneField(f) {
+  return f.type === 'tel' || f.pii === 'phone';
+}
+
+function statusTone(val) {
+  const s = String(val || '');
+  if (/完了|安全確認|予約可/.test(s)) return 'success';
+  if (/緊急|枯れ|乾燥|要警戒|要確認/.test(s)) return 'danger';
+  if (/向かい|中|パトロール|利用中/.test(s)) return 'warn';
+  return '';
 }
 
 function onOnline() {
@@ -385,7 +398,6 @@ function onOffline() {
 }
 
 onMounted(() => {
-  // Bind dedicated PWA manifest for this generated municipal app!
   const link = document.getElementById('pwa-manifest-link');
   if (link) link.setAttribute('href', `/api/apps/${props.slug}/manifest.webmanifest`);
   try {
@@ -405,139 +417,150 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="pwa-shell" :class="themeClass">
+  <div class="pwa-shell" :class="themeClass" :lang="lang">
+    <!-- Quiet Ikitai-inspired sticky header -->
     <header class="pwa-header">
       <div class="pwa-header-inner">
-        <div>
-          <div class="pwa-kicker">
-            <a href="/" class="back-link">← MachiBox</a>
-            <span>·</span>
-            <span>v{{ spec?.version || 1 }}</span>
-            <span>·</span>
-            <span>{{ spec?.departmentJa || '町役場' }}</span>
+        <div class="header-left">
+          <a href="/" class="crest-link" :title="lang === 'ja' ? '桜川町アプリ一覧へ' : 'Back to Town Apps'">
+            <img src="/mascots/sakuragawa-crest.png" alt="Sakuragawa Town" class="pwa-crest" />
+          </a>
+          <div class="header-titles">
+            <div class="pwa-kicker">
+              <a href="/" class="back-link">{{ lang === 'ja' ? '桜川町' : 'Sakuragawa' }}</a>
+              <span class="sep">/</span>
+              <span>{{ lang === 'ja' ? (spec?.departmentJa || '役場') : (spec?.departmentEn || 'Town Hall') }}</span>
+            </div>
+            <h1 class="pwa-title">
+              {{ lang === 'ja' ? (spec?.titleJa || slug) : (spec?.titleEn || slug) }}
+            </h1>
           </div>
-          <h1 class="pwa-title">
-            {{ lang === 'ja' ? (spec?.titleJa || slug) : (spec?.titleEn || slug) }}
-          </h1>
         </div>
 
         <div class="pwa-actions">
-          <button
-            class="lang-btn"
-            :class="{ 'offline-sim-on': simulateOffline }"
-            @click="toggleOfflineSim"
-          >
-            {{ effectivelyOffline ? '📡 Offline ON' : '🟢 Online' }}
-          </button>
-          <button class="lang-btn" @click="lang = lang === 'ja' ? 'en' : 'ja'">
-            {{ lang === 'ja' ? 'EN' : '日本語' }}
-          </button>
-          <div class="role-toggle">
+          <div class="role-toggle" role="tablist">
             <button
+              type="button"
               class="role-pill"
               :class="{ active: role === 'public' }"
               @click="switchToPublic"
             >
-              {{ lang === 'ja' ? '公開ビュー' : 'Public' }}
+              {{ isSensitiveRoster
+                ? (lang === 'ja' ? '伏せ字' : 'Masked')
+                : (lang === 'ja' ? '公開' : 'Public') }}
             </button>
             <button
+              type="button"
               class="role-pill"
               :class="{ active: role === 'clerk' && pinVerified }"
               @click="openClerkLogin"
             >
-              🔒 {{ lang === 'ja' ? '職員モード' : 'Clerk PIN' }}
+              {{ lang === 'ja' ? '職員' : 'Staff' }}
             </button>
           </div>
+          <button type="button" class="lang-btn" @click="lang = lang === 'ja' ? 'en' : 'ja'">
+            {{ lang === 'ja' ? 'EN' : '日本語' }}
+          </button>
         </div>
       </div>
     </header>
 
     <main class="pwa-main">
-      <!-- Offline Survival Banner -->
+      <!-- Offline status strip (only when offline or queued) -->
       <div v-if="effectivelyOffline || usedOfflineCache || offlineQueue.length" class="offline-banner">
-        <strong>📡 {{ lang === 'ja' ? '災害時オフライン稼働中（ローカルPWAキャッシュ）' : 'EARTHQUAKE / OFFLINE MODE — Local PWA Cache Active' }}</strong>
+        <strong>{{ lang === 'ja' ? 'オフライン稼働中' : 'Working Offline' }}</strong>
         <span>
           {{ lang === 'ja'
-            ? `通信が切れても閲覧・安否更新できます。未同期キュー：${offlineQueue.length}件`
-            : `Internet not required. Queued updates awaiting sync: ${offlineQueue.length}` }}
+            ? `手元のデータで閲覧・更新できます（未同期 ${offlineQueue.length}件）`
+            : `Local cache active (${offlineQueue.length} pending sync)` }}
         </span>
       </div>
 
-      <!-- Talkative Machibako Header Strip -->
-      <div class="card companion-strip">
-        <MachibakoSays
-          :pose="effectivelyOffline ? 'working' : role === 'clerk' && pinVerified ? 'happy' : 'working'"
-          :headline="mascotLine.headline"
-          :say="mascotLine.say"
-          :subsay="lang === 'ja' ? `保存先: 役場Mac Mini (data/apps/${slug}/prod.sqlite) · 全${records.length}件` : `Storage: City Hall Mac Mini (data/apps/${slug}/prod.sqlite) · ${records.length} records`"
-          :size="80"
-          :clickable="false"
+      <!-- Quiet compact Machibako whisper bar -->
+      <div class="whisper-bar">
+        <img
+          :src="effectivelyOffline ? '/mascots/machibako-working.png' : '/mascots/machibako-happy.png'"
+          alt="Machibako"
+          class="whisper-avatar"
         />
+        <p class="whisper-text">{{ whisperNote }}</p>
+        <span class="quiet-pill tabular">{{ records.length }}{{ lang === 'ja' ? '件' : ' items' }}</span>
       </div>
 
-      <!-- Search + District Filter + Add Record -->
+      <!-- Search + Add -->
       <div class="toolbar">
         <input
           v-model="search"
           type="search"
-          class="search-input"
-          :placeholder="lang === 'ja' ? '氏名・地区・区分で検索...' : 'Search by name, district, support need...'"
+          class="field-input search-input"
+          :placeholder="lang === 'ja' ? 'キーワードで絞り込み…' : 'Filter records…'"
         />
-        <select v-if="districts.length" v-model="selectedDistrict" class="district-select">
-          <option value="">{{ lang === 'ja' ? 'すべての地区' : 'All Districts' }}</option>
-          <option v-for="d in districts" :key="d" :value="d">{{ d }}</option>
-        </select>
-        <button v-if="role === 'clerk' && pinVerified" class="btn btn-primary" @click="openAddRecord">
-          ＋ {{ lang === 'ja' ? '新規登録' : 'Add Record' }}
+        <button v-if="role === 'clerk' && pinVerified" type="button" class="btn btn-primary btn-sm" @click="openAddRecord">
+          + {{ lang === 'ja' ? '追加' : 'Add' }}
         </button>
       </div>
 
-      <!-- Status Summary Badges -->
+      <!-- Horizontal District Chips -->
+      <div v-if="districts.length" class="chip-scroll">
+        <button
+          type="button"
+          class="filter-chip"
+          :class="{ active: selectedDistrict === '' }"
+          @click="selectedDistrict = ''"
+        >
+          {{ lang === 'ja' ? 'すべて' : 'All' }}
+        </button>
+        <button
+          v-for="d in districts"
+          :key="d"
+          type="button"
+          class="filter-chip"
+          :class="{ active: selectedDistrict === d }"
+          @click="selectedDistrict = selectedDistrict === d ? '' : d"
+        >
+          {{ d }}
+        </button>
+      </div>
+
+      <!-- Clickable Status Filter Strip -->
       <div v-if="statusField" class="summary-strip">
-        <div class="stat-pill">
-          <span class="stat-label">{{ lang === 'ja' ? '表示件数' : 'Shown' }}</span>
-          <strong class="stat-num">{{ filteredRecords.length }}</strong>
-        </div>
-        <div
+        <button
           v-for="opt in statusField.options || []"
           :key="opt"
+          type="button"
           class="stat-pill"
+          :class="[{ active: selectedStatusFilter === opt }, statusTone(opt)]"
+          @click="selectedStatusFilter = selectedStatusFilter === opt ? '' : opt"
         >
           <span class="stat-label">{{ opt }}</span>
-          <strong class="stat-num">{{ filteredRecords.filter((r) => r[statusField.slug] === opt).length }}</strong>
-        </div>
+          <strong class="stat-num tabular">{{ records.filter((r) => r[statusField.slug] === opt).length }}</strong>
+        </button>
       </div>
 
-      <div v-if="loading" class="card empty-state">
-        {{ lang === 'ja' ? 'ローカルSQLiteから読み込み中...' : 'Loading from local SQLite...' }}
+      <div v-if="loading" class="surface-card empty-state">
+        {{ lang === 'ja' ? '読み込み中…' : 'Loading…' }}
       </div>
-      <div v-else-if="loadError" class="card error-state">
+      <div v-else-if="loadError" class="surface-card error-state">
         {{ loadError }}
       </div>
+      <div v-else-if="filteredRecords.length === 0" class="surface-card empty-state">
+        {{ lang === 'ja' ? '条件に合う記録がありません。' : 'No matching records.' }}
+      </div>
 
-      <!-- 50+ Readable Mobile-First Record Cards -->
+      <!-- Clean Human Record Cards (ZERO raw DB column tags!) -->
       <div v-else class="records-grid">
-        <article v-for="rec in filteredRecords" :key="rec.id" class="card record-card">
+        <article v-for="rec in filteredRecords" :key="rec.id" class="surface-card record-card">
           <div class="record-top">
-            <div>
+            <div class="record-head-main">
               <div class="record-name">
                 {{ rec[spec?.primaryDisplayField || 'full_name'] || `#${rec.id}` }}
               </div>
               <div v-if="spec?.districtField && rec[spec.districtField]" class="record-district">
-                📍 {{ rec[spec.districtField] }}
+                {{ rec[spec.districtField] }}
               </div>
             </div>
-            <span
-              v-if="statusField"
-              class="badge"
-              :class="{
-                'badge-green': /完了/.test(rec[statusField.slug] || ''),
-                'badge-red': /緊急/.test(rec[statusField.slug] || ''),
-                'badge-amber': /向かい|確認中/.test(rec[statusField.slug] || ''),
-                'badge-indigo': !/完了|緊急|向かい|確認中/.test(rec[statusField.slug] || ''),
-              }"
-            >
-              {{ rec[statusField.slug] || '未確認' }}
+            <span v-if="statusField" class="quiet-pill" :class="statusTone(rec[statusField.slug])">
+              {{ rec[statusField.slug] || statusField.options?.[0] || '—' }}
             </span>
           </div>
 
@@ -547,12 +570,8 @@ onUnmounted(() => {
                 v-if="f.slug !== spec?.primaryDisplayField && f.slug !== spec?.districtField && f.slug !== statusField?.slug"
                 class="field-row"
               >
-                <dt>
-                  {{ f.label }}
-                  <span v-if="f.pii !== 'none'" class="pii-mini">{{ f.pii }}</span>
-                </dt>
+                <dt>{{ f.label }}</dt>
                 <dd>
-                  <!-- Allow clerk to edit newly migrated Day-2 select fields inline! -->
                   <select
                     v-if="role === 'clerk' && pinVerified && f.type === 'select' && f.options?.length"
                     :value="rec[f.slug]"
@@ -563,19 +582,27 @@ onUnmounted(() => {
                     <option v-if="!f.options.includes(rec[f.slug])" :value="rec[f.slug]">{{ rec[f.slug] || '未設定' }}</option>
                     <option v-for="opt in f.options" :key="opt" :value="opt">{{ opt }}</option>
                   </select>
+                  <a
+                    v-else-if="role === 'clerk' && pinVerified && isPhoneField(f) && rec[f.slug]"
+                    :href="`tel:${rec[f.slug]}`"
+                    class="phone-link tabular"
+                  >
+                    {{ rec[f.slug] }}
+                  </a>
                   <span v-else :class="{ 'masked-text': role === 'public' && f.publicVisibility !== 'public' }">
-                    {{ rec[f.slug] || '—' }}
+                    {{ formatMaskedDisplay(rec[f.slug]) }}
                   </span>
                 </dd>
               </div>
             </template>
           </dl>
 
-          <!-- 1-Tap Field Status Controls for Clerks -->
+          <!-- 1-Tap Tactile Status Buttons (Staff Mode) -->
           <div v-if="role === 'clerk' && pinVerified && statusField" class="status-actions">
             <button
               v-for="opt in statusField.options || []"
               :key="opt"
+              type="button"
               class="status-tap-btn"
               :class="{ active: rec[statusField.slug] === opt }"
               :disabled="updatingId === rec.id"
@@ -586,31 +613,51 @@ onUnmounted(() => {
           </div>
         </article>
       </div>
+
+      <!-- Quiet Footer -->
+      <footer class="pwa-footer">
+        <span>
+          {{ lang === 'ja'
+            ? `桜川町 ${spec?.departmentJa || '役場'} · v${spec?.version || 1}`
+            : `Sakuragawa ${spec?.departmentEn || 'Town Hall'} · v${spec?.version || 1}` }}
+        </span>
+        <button type="button" class="footer-link" @click="toggleOfflineSim">
+          {{ simulateOffline
+            ? (lang === 'ja' ? 'オンラインに戻す' : 'Return Online')
+            : (lang === 'ja' ? '災害時オフライン動作を確認' : 'Test Offline Mode') }}
+        </button>
+      </footer>
     </main>
 
-    <!-- Clerk PIN Modal -->
+    <Transition name="fade">
+      <div v-if="toast" class="toast-pill">{{ toast }}</div>
+    </Transition>
+
+    <!-- Staff PIN Modal -->
     <div v-if="showPinModal" class="modal-backdrop" @click.self="showPinModal = false">
-      <div class="card modal-card">
-        <h2>🔒 {{ lang === 'ja' ? '職員PIN認証' : 'Clerk PIN Verification' }}</h2>
+      <div class="modal-card">
+        <h2 class="modal-title">{{ lang === 'ja' ? '職員モードを開く' : 'Open Staff Mode' }}</h2>
         <p class="modal-sub">
-          {{ lang === 'ja' ? '氏名・電話番号・要配慮情報を閲覧・更新するには、担当課で設定した職員PINを入力してください。' : 'Enter your municipal Clerk PIN to unlock unmasked citizen PII and field updates.' }}
+          {{ lang === 'ja'
+            ? '連絡先や詳細情報の閲覧・更新には、担当課で共有している職員PINを入力してください。'
+            : 'Enter your division’s Staff PIN to view contact details and save updates.' }}
         </p>
         <input
           v-model="clerkPin"
           type="password"
           inputmode="numeric"
           maxlength="8"
-          class="pin-input"
+          class="field-input pin-input tabular"
           placeholder="••••"
           @keyup.enter="submitPin"
         />
         <p v-if="pinError" class="err-msg">{{ pinError }}</p>
         <div class="modal-footer">
-          <button class="btn btn-outline" @click="showPinModal = false; role = 'public'">
-            {{ lang === 'ja' ? 'キャンセル' : 'Cancel' }}
+          <button type="button" class="btn btn-secondary btn-sm" @click="showPinModal = false; role = 'public'">
+            {{ lang === 'ja' ? '戻る' : 'Cancel' }}
           </button>
-          <button class="btn btn-primary" @click="submitPin">
-            {{ lang === 'ja' ? '認証して開く' : 'Unlock Roster' }}
+          <button type="button" class="btn btn-primary btn-sm" @click="submitPin">
+            {{ lang === 'ja' ? '開く' : 'Unlock' }}
           </button>
         </div>
       </div>
@@ -618,21 +665,25 @@ onUnmounted(() => {
 
     <!-- Add Record Modal -->
     <div v-if="showAddModal" class="modal-backdrop" @click.self="showAddModal = false">
-      <div class="card modal-card">
-        <h2>＋ {{ lang === 'ja' ? '新規住民レコード登録' : 'Add Municipal Record' }}</h2>
+      <div class="modal-card">
+        <h2 class="modal-title">{{ lang === 'ja' ? '新しく登録する' : 'Add New Entry' }}</h2>
         <div class="form-stack">
           <label v-for="f in spec?.fields || []" :key="f.slug" class="form-field">
             <span>{{ f.label }}</span>
-            <select v-if="f.type === 'select' && f.options?.length" v-model="newRecord[f.slug]" class="text-input">
+            <select v-if="f.type === 'select' && f.options?.length" v-model="newRecord[f.slug]" class="field-select">
               <option v-for="opt in f.options" :key="opt" :value="opt">{{ opt }}</option>
             </select>
-            <input v-else v-model="newRecord[f.slug]" :type="f.type === 'date' ? 'date' : 'text'" class="text-input" />
+            <input v-else v-model="newRecord[f.slug]" :type="f.type === 'date' ? 'date' : 'text'" class="field-input" />
           </label>
         </div>
         <p v-if="saveError" class="err-msg">{{ saveError }}</p>
         <div class="modal-footer">
-          <button class="btn btn-outline" @click="showAddModal = false">{{ lang === 'ja' ? '閉じる' : 'Close' }}</button>
-          <button class="btn btn-primary" @click="createNewRecord">{{ lang === 'ja' ? 'SQLiteに保存' : 'Save to Local SQLite' }}</button>
+          <button type="button" class="btn btn-secondary btn-sm" @click="showAddModal = false">
+            {{ lang === 'ja' ? '閉じる' : 'Close' }}
+          </button>
+          <button type="button" class="btn btn-primary btn-sm" @click="createNewRecord">
+            {{ lang === 'ja' ? '登録する' : 'Save' }}
+          </button>
         </div>
       </div>
     </div>
@@ -642,183 +693,285 @@ onUnmounted(() => {
 <style scoped>
 .pwa-shell {
   min-height: 100vh;
-  background: var(--app-bg, var(--bg-washi));
+  background: var(--canvas);
+  color: var(--text);
+}
+
+.pwa-shell.theme-field-contrast {
+  --canvas: #eef2f5;
+  --brand: #13364f;
+  --brand-pressed: #0c2638;
+  --brand-tint: #e4edf5;
+  --brand-border: #b8cde0;
 }
 
 .pwa-header {
-  background: var(--app-header, var(--indigo));
-  color: #fff;
-  padding: 16px 20px;
   position: sticky;
   top: 0;
   z-index: 20;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+  background: color-mix(in srgb, var(--canvas) 90%, transparent);
+  backdrop-filter: saturate(1.2) blur(12px);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 16px;
 }
 
 .pwa-header-inner {
-  max-width: 1040px;
+  max-width: 780px;
   margin: 0 auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px 12px;
+}
+
+.header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.crest-link {
+  flex-shrink: 0;
+}
+
+.pwa-crest {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: contain;
+}
+
+.header-titles {
+  min-width: 0;
 }
 
 .pwa-kicker {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  opacity: 0.85;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .back-link {
-  color: #fff;
+  color: var(--brand);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.back-link:hover {
   text-decoration: underline;
-  font-weight: 700;
+}
+
+.sep {
+  opacity: 0.5;
 }
 
 .pwa-title {
-  margin: 2px 0 0;
-  font-size: 21px;
-  font-weight: 800;
+  margin: 1px 0 0;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--text);
 }
 
 .pwa-actions {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-}
-
-.lang-btn {
-  background: rgba(255, 255, 255, 0.14);
-  color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.35);
-  border-radius: 8px;
-  padding: 6px 10px;
-  font-size: 13.5px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.lang-btn.offline-sim-on {
-  background: #d97706;
-  border-color: #fde68a;
-  color: #fff;
 }
 
 .role-toggle {
   display: inline-flex;
-  background: rgba(0, 0, 0, 0.22);
-  padding: 3px;
-  border-radius: 10px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  padding: 2px;
+  border-radius: var(--r-pill);
 }
 
 .role-pill {
   border: none;
   background: transparent;
-  color: rgba(255, 255, 255, 0.85);
-  padding: 6px 11px;
-  border-radius: 8px;
-  font-size: 13.5px;
-  font-weight: 700;
+  color: var(--text-2);
+  padding: 5px 12px;
+  border-radius: var(--r-pill);
+  font-size: 13px;
+  font-weight: 600;
   white-space: nowrap;
 }
 
 .role-pill.active {
-  background: #fff;
-  color: var(--indigo);
+  background: var(--surface);
+  color: var(--brand);
+  box-shadow: 0 1px 2px rgb(24 40 32 / 10%);
+}
+
+.lang-btn {
+  background: transparent;
+  color: var(--text-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 5px 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.lang-btn:hover {
+  background: var(--surface-muted);
+  color: var(--text);
 }
 
 .pwa-main {
-  max-width: 1040px;
+  max-width: 780px;
   margin: 0 auto;
-  padding: 18px 16px 48px;
+  padding: 16px 16px 40px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 .offline-banner {
-  background: #fef3c7;
-  border: 2px solid #d97706;
-  color: #78350f;
-  padding: 12px 16px;
-  border-radius: 12px;
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 14px;
-  font-size: 15px;
+  gap: 6px 10px;
+  align-items: center;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--warning-tint);
+  border: 1px solid var(--warning-border);
+  color: var(--warning);
+  font-size: 13px;
 }
 
-.companion-strip {
-  padding: 14px 18px;
+.whisper-bar {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.whisper-avatar {
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.whisper-text {
+  flex: 1;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text-2);
 }
 
 .toolbar {
   display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.search-input,
-.district-select,
-.text-input {
-  min-height: 48px;
-  padding: 10px 14px;
-  border: 1.5px solid var(--border-strong);
-  border-radius: 12px;
-  background: #fff;
-  color: var(--ink);
+  gap: 8px;
+  align-items: center;
 }
 
 .search-input {
   flex: 1;
-  min-width: 220px;
+  padding: 9px 13px;
+  font-size: 14.5px;
+}
+
+.chip-scroll {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  padding-right: 18px;
+  -webkit-mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+  mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+}
+
+.filter-chip {
+  flex-shrink: 0;
+  padding: 5px 12px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.filter-chip.active {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #ffffff;
 }
 
 .summary-strip {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 6px;
 }
 
 .stat-pill {
-  background: #fff;
-  border: 1.5px solid var(--border);
-  border-radius: 12px;
-  padding: 8px 14px;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 13px;
 }
 
-.stat-label {
-  font-size: 13px;
-  color: var(--ink-muted);
-  font-weight: 700;
+.stat-pill.danger {
+  border-color: var(--hanko-border);
+  background: var(--hanko-tint);
+  color: var(--hanko);
+}
+
+.stat-pill.danger .stat-num {
+  color: var(--hanko);
+}
+
+.stat-pill.active {
+  border-color: var(--brand);
+  background: var(--brand-tint);
+  color: var(--brand);
 }
 
 .stat-num {
-  font-size: 19px;
-  color: var(--indigo);
+  font-size: 14px;
+  color: var(--text);
+}
+
+.empty-state,
+.error-state {
+  padding: 24px;
+  text-align: center;
+  color: var(--text-2);
+  font-size: 14.5px;
+}
+
+.error-state {
+  color: var(--hanko);
 }
 
 .records-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
 }
 
 .record-card {
-  padding: 18px;
+  padding: 15px 16px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  overflow: hidden;
-  min-width: 0;
+  gap: 10px;
 }
 
 .record-top {
@@ -828,183 +981,222 @@ onUnmounted(() => {
   gap: 10px;
 }
 
+.record-head-main {
+  min-width: 0;
+}
+
 .record-name {
-  font-size: 20px;
-  font-weight: 800;
-  color: var(--indigo);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--text);
 }
 
 .record-district {
-  font-size: 14px;
-  color: var(--ink-muted);
-  font-weight: 600;
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: var(--text-muted);
 }
 
 .field-list {
   margin: 0;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  border-top: 1px solid var(--border);
-  padding-top: 10px;
+  gap: 6px;
 }
 
 .field-row {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
-  gap: 4px 10px;
-  font-size: 15px;
-  min-width: 0;
+  gap: 4px 12px;
+  font-size: 13.5px;
 }
 
 .field-row dt {
-  color: var(--ink-muted);
-  font-weight: 700;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
+  color: var(--text-muted);
+  font-size: 12.5px;
 }
 
 .field-row dd {
   margin: 0;
-  margin-left: auto;
-  text-align: right;
-  font-weight: 600;
-  max-width: 100%;
+  color: var(--text);
+  font-weight: 500;
   overflow-wrap: anywhere;
-}
-
-.pii-mini {
-  font-size: 11px;
-  background: #f1ece2;
-  color: #6b5e4e;
-  padding: 1px 6px;
-  border-radius: 6px;
-  white-space: nowrap;
+  text-align: right;
 }
 
 .masked-text {
-  color: #8b7e6d;
-  font-family: var(--font-mono);
-  font-size: 13.5px;
-  white-space: nowrap;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.phone-link {
+  color: var(--brand);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .inline-select {
-  padding: 6px 10px;
-  border: 1.5px solid var(--indigo);
+  border: 1px solid var(--border-strong);
   border-radius: 8px;
-  background: #f8fafc;
-  font-size: 14px;
-  font-weight: 700;
+  padding: 4px 8px;
+  background: var(--surface);
+  font-size: 13px;
   max-width: 100%;
-}
-
-@media (max-width: 520px) {
-  .pwa-title {
-    font-size: 18px;
-    line-height: 1.35;
-  }
-  .records-grid {
-    grid-template-columns: 1fr;
-  }
 }
 
 .status-actions {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  padding-top: 10px;
   border-top: 1px solid var(--border);
-  padding-top: 12px;
 }
 
 .status-tap-btn {
   min-height: 40px;
-  padding: 6px 8px;
+  padding: 6px 10px;
   border-radius: 10px;
-  border: 1.5px solid var(--border-strong);
-  background: #fff;
-  color: var(--ink);
-  font-size: 13.5px;
-  font-weight: 700;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .status-tap-btn.active {
-  background: var(--app-accent, var(--indigo));
-  border-color: var(--app-accent, var(--indigo));
-  color: #fff;
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #ffffff;
+}
+
+.pwa-footer {
+  margin-top: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.footer-link {
+  background: transparent;
+  border: none;
+  padding: 2px 4px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.toast-pill {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 60;
+  padding: 9px 18px;
+  border-radius: var(--r-pill);
+  background: var(--text);
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 600;
+  box-shadow: 0 10px 24px rgb(0 0 0 / 22%);
+}
+
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.18s ease;
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
 }
 
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(15, 23, 42, 0.55);
+  z-index: 50;
+  background: rgb(20 32 26 / 45%);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
-  z-index: 50;
+  padding: 18px;
 }
 
 .modal-card {
   width: 100%;
-  max-width: 460px;
-  max-height: 90vh;
+  max-width: 420px;
+  max-height: 85vh;
   overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sheet);
+  padding: 22px;
+  box-shadow: var(--sheet-shadow);
 }
 
-.modal-card h2 {
-  margin: 0 0 8px;
-  font-size: 20px;
+.modal-title {
+  font-size: 18px;
+  font-weight: 700;
 }
 
 .modal-sub {
-  margin: 0 0 14px;
-  font-size: 15px;
-  color: var(--ink-muted);
+  margin-top: 6px;
+  font-size: 13.5px;
+  color: var(--text-2);
 }
 
 .pin-input {
-  width: 100%;
-  min-height: 54px;
-  font-size: 26px;
-  letter-spacing: 8px;
+  margin-top: 14px;
   text-align: center;
-  border: 2px solid var(--indigo);
-  border-radius: 12px;
-  margin-bottom: 10px;
+  font-size: 22px;
+  letter-spacing: 0.3em;
 }
 
 .form-stack {
+  margin-top: 12px;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  margin-bottom: 14px;
 }
 
 .form-field {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
 }
 
 .err-msg {
-  color: var(--shuniku);
-  font-weight: 700;
-  font-size: 14px;
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--hanko);
+  font-weight: 600;
 }
 
 .modal-footer {
+  margin-top: 18px;
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
-  margin-top: 12px;
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .records-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

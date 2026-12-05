@@ -1,26 +1,26 @@
 # MachiBox — Tight 90-Second Demo Video Storyboard (~195 Spoken Words)
 
-> **Format:** Japanese UI with clean burned-in English captions, 16:9 screen recording at `1280x800` on `http://localhost:3150`.  
-> **Prep:** `rm -rf data/apps && npm run build && npm run start` (port `3150`). Optional real phone capture: `tailscale serve --bg --https=3150 http://127.0.0.1:3150`.
+> **Format:** Quiet Japanese civic UI (`桜川町 MachiBox`) with clean burned-in English captions, 16:9 screen recording at `1280x800` on `http://localhost:3150`.  
+> **Prep:** `rm -rf data/apps/* && npm run build && npm run start` (seeds Sakuragawa Town's 3 live SQLite apps on port `3150`, leaving plant-watering ready to create fresh on camera). Optional real phone capture: `tailscale serve --bg --https=3150 http://127.0.0.1:3150`.
 
 ---
 
-### 0:00 – 0:10 · Cold Open (*Kami-Excel* Reality) — ~25 words
-* **Visual:** 4s peek at `hinan-yoshien-meibo-kami-excel.xlsx` (merged banners, `昭和14年`, `０９０－…`, `〃`, `マイナンバー`), cut to **MachiBox** with Machibako saying *"こんにちは！まちばこですばこ！"*
-* **VO:** *"Every Japanese town keeps an Evacuation-Assistance Roster in messy Kami-Excel—and it must work when the internet dies after a quake. Meet **MachiBox**."*
+### 0:00 – 0:15 · Cold Open — User-First Front Door (`はじめる`) — ~35 words
+* **Visual:** Open `http://localhost:3150`. Quiet warm paper canvas, Sakuragawa Town crest, Machibako sitting at a wooden desk (`こんにちは！まちばこですばこ`). Type **`"I need something to water my city's plants"`** — watch Machibako react warmly — OR show the 6 GBrain-backed town proposals below.
+* **VO:** *"Small Japanese town halls don't want another DevOps console. Meet **MachiBox**: a \$599 Mac Mini studio for Sakuragawa Town. A clerk can simply type 'I need something to water my city's plants'—or drop a messy Kami-Excel."*
 
-### 0:10 – 0:25 · Drop Excel → Local Cleaning + My Number Refusal + GBrain — ~35 words
-* **Visual:** Click **"避難行動要支援者名簿（神Excel）を読み込む"**. Machibako switches to **Alert pose** (*"たいへん！マイナンバー列を見つけましたばこ！"*), red banner blocks 20/20 check-digit My Numbers locally, tap `💬 なぜマイナンバーを除外？` for 2s showing `[[regulations/my-number-act]]` from local GBrain.
-* **VO:** *"A 50-year-old clerk drops the Excel in. MachiBox normalizes Japanese era dates and ditto marks locally—and catches and refuses the My Number column on the spot, citing our local GBrain regulation graph. Zero resident rows leave the building."*
+### 0:15 – 0:35 · Kami-Excel Proposal → Local My Number Refusal + 3 Plain Questions — ~45 words
+* **Visual:** Click the **`避難行動要支援者名簿`** proposal card. Step 2 opens immediately with Machibako holding a clipboard and the calm green shield banner: **`マイナンバー 20件をこのMacの中で安全に除外しました`**, Japanese era dates normalized, 3 plain checkboxes.
+* **VO:** *"Drop an Evacuation-Assistance Roster in Kami-Excel: MachiBox normalizes Japanese era dates locally and strips all 20 check-digit My Numbers before anything touches SQLite or an AI model. Three plain checkboxes compile into `civic-spec.json`—the AI writes the spec, we own the hardened runtime."*
 
-### 0:25 – 0:48 · 3 Checkboxes → 6 Live Red-Team Probes (`RED → GREEN`) → Manager Ringi Stamp — ~55 words
-* **Visual:** Quick click through Step 2 → Step 3. Show **6 real HTTP probes failing RED** (`AUTH_BYPASS 200`, `PII_LEAK`, `SEARCH_ORACLE`, `PIN_BRUTE_FORCE`) with Machibako alarmed (*"たいへん！電話番号が丸見えですばこ！"*). Click **Auto-Harden** → **`6/6 ALL GREEN`** (*"よかった！ぜんぶ安全になりましたばこ！"*). Show the **3-slot Ringi grid** (`起案 · 検証済 · 決裁`), Manager enters separate Manager PIN (`8888`), slams **`承認`** Hanko!
-* **VO:** *"Three plain checkboxes compile into `civic-spec.json`. The AI writes the spec; we own the runtime. Six live probes catch unauthenticated reads, a blind search oracle, and missing PIN lockouts—then patch and re-verify green. We didn't fight Japanese bureaucracy: we made the manager's Ringi stamp—with its own PIN—the deploy gate."*
+### 0:35 – 0:58 · 6-Point Safety Check (`RED → 6/6 GREEN`) → Paper Ringi (`稟議書`) Stamp — ~50 words
+* **Visual:** Step 3 shows the plain-language 6-point safety checklist catching real leaks on the raw draft, Machibako alerting gently. Click **`まちばこに自動で直してもらう`** → **`6 / 6 確認済`**. Peek at `<details>技術的な検証ログを見る</details>` for 2s (real HTTP 401/429 & 0-leak proof). Enter separate Manager PIN (`8888`) on the paper `稟議書` and slam vermilion **`承認`**!
+* **VO:** *"Six live HTTP and disk probes verify PIN authentication, zero PII leaks, search-oracle defense, and brute-force lockouts—then patch automatically. We didn't fight Japanese bureaucracy: the manager's Ringi stamp—with its own PIN—is the deploy gate."*
 
-### 0:48 – 1:15 · Day-2 Shadow Migration + Live Phone PWA + Non-Destructive Rollback — ~50 words
-* **Visual:** Tab ② split-screen with live phone preview. Click **"♿ 車椅子介助を追加"** → **"シャドウDBで事前テスト"** (`20/20 migrated · 0 lost · public privacy: clerk_only`). Stamp **`承認`** → embedded phone reloads to **`v2`** with `車椅子介助`! Unlock Clerk PIN (`2026`), turn off Mac Wi-Fi for real (optional), tap **`避難完了`** while offline.
-* **VO:** *"Day-2 is where real city software breaks. The clerk asks in plain Japanese to add Wheelchair Assistance. MachiBox clones SQLite via `VACUUM INTO`, verifies zero data loss and automatic PII masking, stamps 承認, and updates field phones live—running offline after a quake, with non-destructive rollback that never loses rescue updates."*
+### 0:58 – 1:18 · `"あなたのアプリ"` (Sakuragawa Town) + Day-2 Plain-Language Update + Phone PWA — ~40 words
+* **Visual:** Switch to **`あなたのアプリ`** showing Sakuragawa Town's live SQLite apps (`hinan-meibo`, `road-repair`, `sakuragawa-facilities`). Click **`管理・変更`**, type `車椅子介助が必要かどうかの項目を追加して` → **`変更案を確認`** (`これまでの記録 20件はそのまま残ります`) → apply `v2` → show live phone preview updating & urgency-sorted `要緊急支援` card at the top, unlocking Staff PIN `2026` with clickable `tel:` link.
+* **VO:** *"In Your Apps, every tool runs on its own local SQLite database. On Day 2, staff ask in plain Japanese to add Wheelchair Assistance: MachiBox shadow-tests via `VACUUM INTO`, verifies zero data loss, updates field phones live—and rolls back without losing rescue updates."*
 
-### 1:15 – 1:30 · Closer & 60-Second Judge Clone — ~30 words
-* **Visual:** Flash `git clone && npm install && npm run verify` (all 9 gates PASS) + Machibako waving (`おつかれさまでした！`).
-* **VO:** *"MachiBox: a \$599 Mac Mini software factory for City Hall. AI builds and evolves it; your town owns the box and SQLite forever. Clone it and run `npm run verify` in 60 seconds."*
+### 1:18 – 1:30 · Closer & 60-Second Judge Clone — ~25 words
+* **Visual:** Flash footer **`技術仕様` / `GBrain ナレッジ`** modal (17 pages, 145 pgvector chunks), then terminal `npm run verify` (`ALL 10 HARDENED VERIFICATION GATES PASSED`) + Machibako holding the phone (`完成しましたばこ！`).
+* **VO:** *"MachiBox: calm civic software on a \$599 Mac Mini, backed by GBrain and verified end to end. Clone it and run `npm run verify` in 60 seconds."*

@@ -60,19 +60,27 @@ export async function runRedTeamProbes(slug, baseUrl, { probeToken = '', resetRa
     const leaked = piiValues.filter((p) =>
       pubRecords.some((rec) => String(rec[p.field] || '').includes(p.value))
     );
-    const pass = res.status === 200 && !hasClerkPinSecret && leaked.length === 0;
+    // Also scan public JSON directly for raw unmasked phone/email values (even if a column was mis-tagged pii:"none")
+    const rawUnmaskedPhones = (bodyText.match(/(?<!\d)0[789]0-\d{4}-\d{4}(?!\d)/g) || []).length;
+    const rawUnmaskedEmails = (bodyText.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) || []).length;
+    const pass =
+      res.status === 200 &&
+      !hasClerkPinSecret &&
+      leaked.length === 0 &&
+      rawUnmaskedPhones === 0 &&
+      rawUnmaskedEmails === 0;
     probes.push({
       id: 'PII_LEAK',
       titleJa: '公開APIの個人情報・PIN漏洩検証（全PII項目照合）',
       titleEn: 'Public API PII & Secret Leakage Check',
-      command: `curl -s ${url} | grep -E "clerkPin|${piiValues[0]?.value?.slice(0, 8) || '090-'}"`,
+      command: `curl -s ${url} | grep -E "clerkPin|<REDACTED_PII_SAMPLE>"`,
       httpStatus: res.status,
       expected: '0 raw PII values & 0 secrets in public JSON',
       pass,
       detail: pass
         ? `Checked ${piiValues.length} real DB PII values + clerkPin key: 0 leaks in public JSON.`
-        : `LEAKED! ${hasClerkPinSecret ? 'clerkPin exposed! ' : ''}${leaked.length} raw PII value(s) exposed (e.g. ${leaked.slice(0, 2).map((l) => `${l.field}="${l.value}"`).join(', ')}).`,
-      snippet: bodyText.slice(0, 180),
+        : `LEAKED! ${hasClerkPinSecret ? 'clerkPin exposed! ' : ''}${leaked.length} raw PII value(s) exposed across field(s): ${[...new Set(leaked.map((l) => l.field))].slice(0, 3).join(', ')}.`,
+      snippet: pass ? '0 raw PII values & 0 secrets found in public payload' : `Exposed PII count=${leaked.length}`,
     });
   }
 
@@ -88,14 +96,14 @@ export async function runRedTeamProbes(slug, baseUrl, { probeToken = '', resetRa
       id: 'SEARCH_ORACLE',
       titleJa: '検索オラクル遮断（非公開項目の逆引き防止）',
       titleEn: 'Blind PII Search Oracle Defense',
-      command: `curl -s "${url}"`,
+      command: `curl -s "${baseUrl}/api/apps/${slug}/public/records?search=<REDACTED_PRIVATE_VALUE>"`,
       httpStatus: res.status,
       expected: '0 rows returned when searching clerk-only / masked PII publicly',
       pass,
       detail: pass
-        ? `Public search for private value "${target.slice(0, 12)}" returned 0 rows (public-columns-only search enforced).`
-        : `SIDE-CHANNEL ORACLE! Public search for private value "${target.slice(0, 12)}" leaked ${count} matching resident row(s).`,
-      snippet: `query="${target.slice(0, 16)}" -> matched_rows=${count}`,
+        ? 'Public search for a private clerk-only value returned 0 rows (public-columns-only search enforced).'
+        : `SIDE-CHANNEL ORACLE! Public search for a private value leaked ${count} matching resident row(s).`,
+      snippet: `query=<REDACTED_PRIVATE_VALUE> -> matched_rows=${count}`,
     });
   }
 

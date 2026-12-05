@@ -55,6 +55,22 @@ export function redactEmbeddedMyNumbers(raw) {
   return s.replace(re, (match) => (isValidMyNumber(match) ? '[BLOCKED: MY_NUMBER]' : match));
 }
 
+/**
+ * Scrubs accidental resident PII (My Numbers, phone numbers, emails, postal codes)
+ * from free-text clerk prompts BEFORE any cloud LLM or embedding query runs!
+ */
+export function scrubPromptPii(raw, maxLen = 500) {
+  let s = redactEmbeddedMyNumbers(String(raw ?? '')).slice(0, maxLen);
+  // Phone numbers (mobile & landline, hyphenated or 10-11 raw digits starting with 0)
+  s = s.replace(/(?<!\d)0\d{1,4}-\d{1,4}-\d{3,4}(?!\d)/g, '[電話]');
+  s = s.replace(/(?<!\d)0[789]0\d{8}(?!\d)/g, '[電話]');
+  // Email addresses
+  s = s.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[メール]');
+  // Japanese postal codes
+  s = s.replace(/〒?\s*\d{3}-\d{4}/g, '[郵便番号]');
+  return s.trim();
+}
+
 const ERA_OFFSETS = {
   明治: 1867, M: 1867,
   大正: 1911, T: 1911,
@@ -113,7 +129,7 @@ function slugifyColumn(header, idx) {
   return ascii.slice(0, 36);
 }
 
-function classifyColumnPII(header, values) {
+export function classifyColumnPII(header, values) {
   const nonEmpty = values.filter((v) => v !== '' && v != null).map(String);
 
   // 1. ZERO-TOLERANCE My Number detection: header match OR ANY valid embedded 12-digit check-digit!

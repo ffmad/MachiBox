@@ -136,10 +136,22 @@ export function getAppSummary(slug) {
   const meta = getAppMeta(slug);
   let rowCount = 0;
   let auditCount = 0;
+  let statusCounts = {};
+  let updatedAt = meta.approvedAt || null;
+  const statusField = (spec.fields || []).find((f) => f.slug === 'evacuation_status' || f.slug === 'status');
   if (fs.existsSync(dbPath(slug))) {
     const db = openDb(dbPath(slug));
     try {
       rowCount = db.prepare('SELECT COUNT(*) AS c FROM records').get().c;
+      const latest = db.prepare('SELECT MAX(updated_at) AS u FROM records').get();
+      if (latest?.u) updatedAt = latest.u;
+      if (statusField) {
+        const col = ensureSafeIdentifier(statusField.slug);
+        const grouped = db.prepare(`SELECT ${col} AS s, COUNT(*) AS c FROM records GROUP BY ${col}`).all();
+        for (const g of grouped) {
+          if (g.s) statusCounts[String(g.s)] = Number(g.c || 0);
+        }
+      }
     } finally {
       db.close();
     }
@@ -164,9 +176,13 @@ export function getAppSummary(slug) {
     approvedAt: meta.approvedAt || null,
     approverName: meta.approverName || null,
     lastBackupAt: meta.lastBackupAt || null,
+    updatedAt,
     rowCount,
     auditCount,
     fieldCount: (spec.fields || []).length,
+    statusFieldLabel: statusField?.label || '',
+    statusOptions: statusField?.options || [],
+    statusCounts,
     security: spec.security, // clerkPin stripped!
     versions: meta.versions || [],
   };
@@ -181,12 +197,20 @@ export function provisionApp({ spec, rows = [], blockedColumns = [], importStats
     throw new Error(`Spec validation failed: ${check.errors.join('; ')}`);
   }
 
-  const slug = spec.slug;
+  let slug = spec.slug;
+  // NEVER overwrite or wipe a published live app (preserves field updates & immutable audit.sqlite!)
+  if (fs.existsSync(specPath(slug)) && getAppMeta(slug).status === 'live') {
+    const base = slug.slice(0, 27);
+    let n = 2;
+    while (fs.existsSync(specPath(`${base}-${n}`)) && n < 99) n++;
+    slug = `${base}-${n}`;
+  }
   const rawPin = String(spec.security.clerkPin || '2026');
   const pinHash = hashPin(rawPin);
 
   // Strip plaintext clerkPin before writing spec.json to disk!
   const storedSpec = sanitizeSpecForClient(spec);
+  storedSpec.slug = slug;
   storedSpec.version = 1;
 
   const dir = appDir(slug);

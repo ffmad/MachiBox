@@ -1,4 +1,5 @@
 import process from 'node:process';
+import { findEmbeddedMyNumbers, classifyColumnPII, scrubPromptPii } from './kami-excel.mjs';
 
 /**
  * Multi-provider LLM adapter (Gemini / OpenAI / Anthropic / OpenRouter)
@@ -168,6 +169,405 @@ async function tryLiveLLM(prompt, forceReplay = false) {
 }
 
 /**
+ * Prompt-Only Ideation ("I need something to water my city's plants" — ZERO Excel required!):
+ * Generates a realistic municipal schema + 6 synthetic starter rows + 3 plain questions
+ * directly from a plain-language goal + GBrain municipal playbooks.
+ */
+export async function ideateAppFromPrompt({ problemText, brainHits = [], forceReplay = false }) {
+  const text = scrubPromptPii(problemText, 500);
+  const isPlants = /plant|water|park|flower|garden|花|水やり|植栽|公園|緑化/i.test(text);
+  const isBear = /bear|wildlife|deer|boar|クマ|熊|鳥獣|イノシシ/i.test(text);
+  const isSnow = /snow|plow|ice|除雪|雪|凍結/i.test(text);
+  const isKey = /key|room|facility|car|vehicle|鍵|施設|公用車|予約/i.test(text);
+
+  // Try live LLM first for arbitrary user ideas!
+  const live = await tryLiveLLM(
+    `A 50+ Japanese town hall staff member in Sakuragawa Town (桜川町, Nagano, date: 2026-12-05) wants a simple, calm municipal web/mobile app.
+Their plain request: "${text}"
+Relevant municipal context from town knowledge base: ${JSON.stringify((brainHits || []).slice(0, 3).map((b) => ({ title: b.title, category: b.category })))}
+
+Design a practical starter table schema (5-6 clean columns, ASCII lowercase snake_case slugs starting with a letter) + 6 realistic synthetic Japanese starter rows dated in Dec 2026 (NEVER 2023!) + 3 concrete operational setup questions (zero jargon like SQL/API/LLM/PWA!).
+Output ONLY valid JSON:
+{
+  "slug": "short-lowercase-kebab-slug",
+  "titleJa": "Warm Japanese app name (e.g. 桜川町 公園・花壇の水やり当番)",
+  "titleEn": "Clear English app name",
+  "departmentJa": "Japanese town department (e.g. 都市緑化・公園課)",
+  "departmentEn": "English town department",
+  "columns": [
+    { "slug": "location_name", "label": "場所・公園名", "type": "text", "pii": "none" },
+    { "slug": "district", "label": "担当地区", "type": "text", "pii": "none" },
+    { "slug": "contact_name", "label": "担当者", "type": "text", "pii": "name" },
+    { "slug": "contact_phone", "label": "連絡先", "type": "tel", "pii": "phone" }
+  ],
+  "statusFieldLabel": "本日の対応状況",
+  "statusOptions": ["未実施", "作業中", "完了", "要確認"],
+  "starterRows": [
+    { "location_name": "桜川中央公園・南花壇", "district": "第一地区（中央）", "contact_name": "青木 良子", "contact_phone": "090-2100-1101" }
+  ],
+  "mascotIntroJa": "1 natural warm Japanese sentence ending in ですばこ！ or ますばこ！ (NEVER ますですばこ！)",
+  "mascotIntroEn": "1 warm short English sentence",
+  "questions": [
+    {
+      "id": "pain_points",
+      "titleJa": "1. いま現場で困っていることは？",
+      "titleEn": "1. What is hardest in daily work today?",
+      "options": [{ "id": "field_phone", "labelJa": "...", "labelEn": "...", "defaultChecked": true }]
+    },
+    {
+      "id": "users",
+      "titleJa": "2. 誰がこのアプリを使いますか？",
+      "titleEn": "2. Who will use this app?",
+      "options": [{ "id": "field_pwa", "labelJa": "...", "labelEn": "...", "defaultChecked": true }]
+    },
+    {
+      "id": "safety",
+      "titleJa": "3. 安心・プライバシーのルール",
+      "titleEn": "3. Privacy & town-hall approval rules",
+      "options": [{ "id": "mask_pii", "labelJa": "...", "labelEn": "...", "defaultChecked": true }]
+    }
+  ]
+}
+Rules:
+- column types must be one of: text, date, tel, email, number, select
+- pii must be one of: none, name, phone, address, postal, birthdate, email, sensitive_health
+- NEVER include a My Number column.
+- Include realistic 桜川町 locations and 2026-12 dates (NEVER 2023/2024).
+- Include 1 staff/volunteer contact_name + contact_phone column (synthetic 090/080 numbers) so privacy masking can be verified.
+- starterRows must have 5-6 realistic Japanese municipal rows matching every column slug (100% synthetic).
+- questions MUST have EXACTLY 3 objects with ids "pain_points", "users", "safety" and 3 practical options each. NEVER ask usability/satisfaction survey questions!`,
+    forceReplay
+  );
+
+  if (live?.json?.columns?.length >= 3 && live?.json?.starterRows?.length >= 3 && live?.json?.questions?.length === 3) {
+    let cleanSlug = String(live.json.slug || 'machi-app')
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^[^a-z]+/, '')
+      .replace(/-+$/, '')
+      .slice(0, 32);
+    if (!/^[a-z][a-z0-9-]{2,31}$/.test(cleanSlug)) {
+      cleanSlug = `machi-${Date.now().toString(36).slice(-4)}`;
+    }
+    const used = new Set(['evacuation_status', 'status']);
+    const columns = live.json.columns
+      .map((c, idx) => {
+        let s = String(c.slug || `col_${idx + 1}`)
+          .toLowerCase()
+          .replace(/[^a-z0-9_]+/g, '_')
+          .replace(/^[^a-z]+/, 'col_')
+          .slice(0, 32);
+        if (!s || used.has(s)) s = `col_${idx + 1}`;
+        used.add(s);
+        const type = ['text', 'date', 'tel', 'email', 'number', 'select'].includes(c.type) ? c.type : 'text';
+        const pii = ['none', 'name', 'phone', 'address', 'postal', 'birthdate', 'email', 'sensitive_health'].includes(c.pii) ? c.pii : 'none';
+        return {
+          slug: s,
+          label: String(c.label || s),
+          type,
+          pii,
+          maskedSample: pii === 'none' ? 'Sample' : '***',
+        };
+      })
+      .filter((c) => !/my_?number|マイナンバー|個人番号/i.test(`${c.slug} ${c.label}`));
+
+    const rawRows = live.json.starterRows.slice(0, 8).map((r) => {
+      const obj = {};
+      for (const c of columns) {
+        let val = String(r?.[c.slug] ?? '');
+        if (findEmbeddedMyNumbers(val).length > 0) val = '[REDACTED]';
+        obj[c.slug] = val;
+      }
+      return obj;
+    });
+
+    // Locally re-verify PII classification from actual starterRows values (never blindly trust LLM pii:"none")
+    const verifiedColumns = [];
+    for (const c of columns) {
+      const colVals = rawRows.map((r) => r[c.slug]);
+      const localCheck = classifyColumnPII(`${c.label} ${c.slug}`, colVals);
+      if (localCheck.blocked || localCheck.pii === 'my_number') continue;
+      const pii = c.pii !== 'none' ? c.pii : localCheck.pii;
+      verifiedColumns.push({
+        ...c,
+        pii,
+        maskedSample: pii === 'none' ? 'Sample' : '***',
+      });
+    }
+
+    const rows = rawRows.map((r) => {
+      const obj = {};
+      for (const c of verifiedColumns) {
+        // Normalize accidental stale years (2022-2024) from LLM into 2026
+        let v = String(r[c.slug] ?? '');
+        if (/^202[0-4]-\d{2}-\d{2}$/.test(v)) v = v.replace(/^202[0-4]-/, '2026-');
+        obj[c.slug] = v;
+      }
+      return obj;
+    });
+
+    // Guard against unnatural Japanese ("ますですばこ") or meta-survey slop questions ("使いやすさはどうですか")
+    const cleanIntroJa = String(
+      live.json.mascotIntroJa || 'すてきなアイデアですばこ！3つだけ確認して、すぐ使える形にしますね。'
+    )
+      .replace(/ますですばこ/g, 'ますばこ')
+      .replace(/ですですばこ/g, 'ですばこ');
+
+    const badSurveyRe = /使いやすさ|満足度|気に入って|usability|satisfied|how easy|最も重視|資源が不足|公務員|連絡が取りづらい/i;
+    const rawQs = Array.isArray(live.json.questions) ? live.json.questions : [];
+    const hasTerseOptions = rawQs.some(
+      (q) => !Array.isArray(q.options) || q.options.length < 3 || q.options.some((o) => String(o.labelJa || '').trim().length < 7)
+    );
+    const qsLookValid =
+      rawQs.length === 3 &&
+      !hasTerseOptions &&
+      !rawQs.some((q) => badSurveyRe.test(`${q.titleJa || ''} ${q.titleEn || ''}`));
+
+    const defaultQuestions = [
+      {
+        id: 'pain_points',
+        titleJa: '1. いま現場で困っていることは？',
+        titleEn: '1. What is hardest in daily work today?',
+        options: [
+          { id: 'field_phone', labelJa: '現場からスマホですぐ状況を確認・更新したい', labelEn: 'Field staff need quick 1-tap phone updates on site', defaultChecked: true },
+          { id: 'offline_quake', labelJa: '電波の弱い場所や停電時でも使えるようにしたい', labelEn: 'Must keep working even with weak signal or outages', defaultChecked: true },
+          { id: 'audit_needed', labelJa: '誰がいつ対応したか自動で記録を残したい', labelEn: 'Keep a clear automatic log of every update', defaultChecked: true },
+        ],
+      },
+      {
+        id: 'users',
+        titleJa: '2. 誰がこのアプリを使いますか？',
+        titleEn: '2. Who will use this app?',
+        options: [
+          { id: 'field_pwa', labelJa: '現場の職員・地域ボランティア（スマホ）', labelEn: 'Field crews & neighborhood volunteers (phones)', defaultChecked: true },
+          { id: 'clerk_pc', labelJa: '役場の担当職員（全体の確認・手配）', labelEn: 'Town hall staff (oversight & coordination)', defaultChecked: true },
+          { id: 'public_summary', labelJa: '住民向け（連絡先を隠した状況だけ表示）', labelEn: 'Residents (status only, personal contacts hidden)', defaultChecked: true },
+        ],
+      },
+      {
+        id: 'safety',
+        titleJa: '3. 安心・プライバシーのルール',
+        titleEn: '3. Privacy & town-hall approval rules',
+        options: [
+          { id: 'mask_pii', labelJa: '担当者の氏名や電話番号は公開画面で自動で隠す', labelEn: 'Hide personal names & phone numbers from public view', defaultChecked: true },
+          { id: 'local_only', labelJa: '桜川町のデータは役場のMac Miniの中だけで保管する', labelEn: 'Keep all Sakuragawa records locally on City Hall’s Mac Mini', defaultChecked: true },
+          { id: 'ringi_gate', labelJa: '公開まえに担当課長の承認印（稟議）を必須にする', labelEn: 'Require manager Ringi approval stamp before publishing', defaultChecked: true },
+        ],
+      },
+    ];
+
+    return {
+      mode: 'live',
+      provider: live.provider,
+      slug: cleanSlug,
+      titleJa: live.json.titleJa,
+      titleEn: live.json.titleEn,
+      departmentJa: live.json.departmentJa || '桜川町 担当課',
+      departmentEn: live.json.departmentEn || 'Sakuragawa Town Division',
+      statusFieldLabel: live.json.statusFieldLabel || '対応状況',
+      statusOptions: Array.isArray(live.json.statusOptions) && live.json.statusOptions.length >= 2
+        ? live.json.statusOptions
+        : ['未実施', '対応中', '完了', '要確認'],
+      columns: verifiedColumns,
+      rows,
+      mascotIntroJa: cleanIntroJa,
+      mascotIntroEn: live.json.mascotIntroEn || 'Nice idea! Just 3 quick questions and I’ll put a calm app together with you.',
+      questions: qsLookValid ? rawQs : defaultQuestions,
+    };
+  }
+
+  // Rich domain-tailored Replay Mode presets (Plants/Watering, Bear Watch, Snow Removal, Facilities, or Generic!)
+  if (isPlants) {
+    return {
+      mode: 'replay',
+      provider: 'Replay Mode (zero-key deterministic)',
+      slug: 'city-plants-watering',
+      titleJa: '桜川町 花壇・街路樹の水やり当番',
+      titleEn: 'Sakuragawa Town Plant & Park Watering',
+      departmentJa: '都市緑化・公園課',
+      departmentEn: 'Parks & Greenery Division',
+      statusFieldLabel: '本日の水やり',
+      statusOptions: ['未実施', '水やり中', '完了', '乾燥・要確認'],
+      columns: [
+        { slug: 'site_name', label: '公園・花壇名', type: 'text', pii: 'none', maskedSample: '桜川中央公園' },
+        { slug: 'district', label: '担当地区', type: 'text', pii: 'none', maskedSample: '桜川一丁目' },
+        { slug: 'plant_type', label: '植栽の種類', type: 'text', pii: 'none', maskedSample: 'パンジー・桜並木' },
+        { slug: 'schedule', label: '水やり目安', type: 'text', pii: 'none', maskedSample: '毎日 朝7時' },
+        { slug: 'volunteer_name', label: '担当スタッフ', type: 'text', pii: 'name', maskedSample: '青** **' },
+        { slug: 'phone_number', label: '連絡先', type: 'tel', pii: 'phone', maskedSample: '090-****-0000' },
+      ],
+      rows: [
+        { site_name: '桜川中央公園・南花壇', district: '桜川一丁目', plant_type: 'パンジー・チューリップ', schedule: '毎日 朝7時（夏は朝夕）', volunteer_name: '青木 良子', phone_number: '090-2100-1101' },
+        { site_name: '桜川駅前ロータリー・プランター12基', district: '駅前地区', plant_type: 'マリーゴールド・サルビア', schedule: '毎日 朝8時', volunteer_name: '田村 健一', phone_number: '080-3200-2202' },
+        { site_name: '川原遊歩道・あじさい通り', district: '川原地区', plant_type: 'アジサイ・低木帯', schedule: '火・木・土（晴天時）', volunteer_name: '森本 幸代', phone_number: '090-4300-3303' },
+        { site_name: '朝日台公民館・玄関花壇', district: '朝日台', plant_type: '季節の寄せ植え', schedule: '月・水・金', volunteer_name: '小川 茂', phone_number: '070-5400-4404' },
+        { site_name: '山手児童公園・芝生広場', district: '山手町', plant_type: '高麗芝・ケヤキ若木', schedule: '週2回（スプリンクラー）', volunteer_name: '西村 恵', phone_number: '090-6500-5505' },
+        { site_name: '役場本庁舎前・さくら並木', district: '桜川一丁目', plant_type: 'ソメイヨシノ若木・ツツジ', schedule: '晴天3日連続で散水', volunteer_name: '石井 誠', phone_number: '080-7600-6606' },
+      ],
+      mascotIntroJa: '公園や花壇の水やり当番ですね！現場でスマホから1タップ記録できる形にしますばこ。',
+      mascotIntroEn: 'A city plant & flowerbed watering tracker! Let’s make it effortless for staff and volunteers on phones.',
+      questions: [
+        {
+          id: 'pain_points',
+          titleJa: '1. いま水やり管理で困っていることは？',
+          titleEn: '1. What is hardest about watering today?',
+          options: [
+            { id: 'field_phone', labelJa: '誰がどの花壇に水をあげたか現場で分からない', labelEn: 'Hard to know which flowerbeds were already watered today', defaultChecked: true },
+            { id: 'heatwave', labelJa: '猛暑日や水切れ・枯れのサインをすぐ共有したい', labelEn: 'Need quick alerts when plants look dry or stressed', defaultChecked: true },
+            { id: 'offline_quake', labelJa: '電波の弱い公園でもスマホで記録したい', labelEn: 'Needs to work even in parks with weak signal', defaultChecked: true },
+          ],
+        },
+        {
+          id: 'users',
+          titleJa: '2. 誰が使いますか？',
+          titleEn: '2. Who will use this app?',
+          options: [
+            { id: 'field_pwa', labelJa: '公園スタッフ・地域ボランティア（スマホ）', labelEn: 'Parks crew & neighborhood volunteers (phones)', defaultChecked: true },
+            { id: 'clerk_pc', labelJa: '役場の担当職員（全体の確認・手配）', labelEn: 'Town hall staff (oversight & scheduling)', defaultChecked: true },
+            { id: 'public_summary', labelJa: '住民向け（ボランティアの連絡先を隠した状況表示）', labelEn: 'Residents (watering status only, volunteer phones hidden)', defaultChecked: true },
+          ],
+        },
+        {
+          id: 'safety',
+          titleJa: '3. 安心・プライバシーのルール',
+          titleEn: '3. Privacy & safety rules',
+          options: [
+            { id: 'mask_pii', labelJa: 'ボランティアさんの氏名・電話番号は公開画面で隠す', labelEn: 'Hide volunteer names & phone numbers from public view', defaultChecked: true },
+            { id: 'local_only', labelJa: '町のデータは役場の箱の中だけで保管する', labelEn: 'Keep all town records inside City Hall', defaultChecked: true },
+            { id: 'ringi_gate', labelJa: '公開まえに担当課長の承認ハンコを必須にする', labelEn: 'Require manager approval stamp before publishing', defaultChecked: true },
+          ],
+        },
+      ],
+    };
+  }
+
+  if (isBear) {
+    return {
+      mode: 'replay',
+      provider: 'Replay Mode (zero-key deterministic)',
+      slug: 'wildlife-watch',
+      titleJa: '桜川町 クマ・鳥獣出没見守りログ',
+      titleEn: 'Sakuragawa Town Wildlife & Bear Watch',
+      departmentJa: '農林環境課',
+      departmentEn: 'Forestry & Wildlife Division',
+      statusFieldLabel: '対応状況',
+      statusOptions: ['目撃受付', '現場パトロール中', '安全確認済', '要緊急警戒'],
+      columns: [
+        { slug: 'spot_name', label: '目撃地点・目印', type: 'text', pii: 'none', maskedSample: '山手小学校裏' },
+        { slug: 'district', label: '地区', type: 'text', pii: 'none', maskedSample: '第三地区' },
+        { slug: 'animal_detail', label: '頭数・様子', type: 'text', pii: 'none', maskedSample: '成獣1頭・山側へ移動' },
+        { slug: 'sighted_date', label: '目撃日', type: 'date', pii: 'none', maskedSample: '2026-12-05' },
+        { slug: 'reporter_name', label: '通報者氏名', type: 'text', pii: 'name', maskedSample: '佐** **' },
+        { slug: 'phone_number', label: '通報者電話', type: 'tel', pii: 'phone', maskedSample: '090-****-0000' },
+      ],
+      rows: [
+        { spot_name: '山手小学校 北側林道入口', district: '第三地区（山手）', animal_detail: 'ツキノワグマ成獣1頭・北へ移動', sighted_date: '2026-12-04', reporter_name: '高橋 健', phone_number: '090-1200-8801' },
+        { spot_name: '川沿い遊歩道 2号橋付近', district: '第二地区（河川敷）', animal_detail: '足跡と柿の食痕あり', sighted_date: '2026-12-03', reporter_name: '木村 節子', phone_number: '080-2300-8802' },
+        { spot_name: '南台ゴミ集積所 5番', district: '第五地区（南台）', animal_detail: '早朝にイノシシ2頭', sighted_date: '2026-12-02', reporter_name: '林 勇', phone_number: '090-3400-8803' },
+        { spot_name: '山手公民館裏 柿の木周辺', district: '第三地区（山手）', animal_detail: '親子グマ目撃・通学路注意', sighted_date: '2026-12-05', reporter_name: '伊藤 美和', phone_number: '070-4500-8804' },
+      ],
+      mascotIntroJa: 'クマや鳥獣の出没見守りですねばこ！通報者のお電話を守りつつ、現場と素早く共有できる形にしましょう。',
+      mascotIntroEn: 'Wildlife & bear sighting log! Let’s protect reporter privacy while alerting field patrols fast.',
+      questions: [
+        {
+          id: 'pain_points',
+          titleJa: '1. いま一番困っていることは？',
+          titleEn: '1. What hurts most today?',
+          options: [
+            { id: 'field_phone', labelJa: '現場の巡回員・猟友会へ素早く情報を渡したい', labelEn: 'Need fast updates for field patrols on phones', defaultChecked: true },
+            { id: 'offline_quake', labelJa: '山間部の電波が弱い場所でも記録したい', labelEn: 'Must work in mountain areas with poor signal', defaultChecked: true },
+            { id: 'audit_needed', labelJa: '出動・安全確認の時系列記録を正確に残したい', labelEn: 'Need an accurate timestamped response log', defaultChecked: true },
+          ],
+        },
+        {
+          id: 'users',
+          titleJa: '2. 誰が使いますか？',
+          titleEn: '2. Who will use it?',
+          options: [
+            { id: 'clerk_pc', labelJa: '役場 農林環境課（PC）', labelEn: 'Town forestry staff (PC)', defaultChecked: true },
+            { id: 'field_pwa', labelJa: '現場パトロール・連絡員（スマホ）', labelEn: 'Field patrols (Phone)', defaultChecked: true },
+            { id: 'public_summary', labelJa: '住民向け（通報者の個人情報を除いた注意喚起）', labelEn: 'Residents (location alert only, reporter PII hidden)', defaultChecked: true },
+          ],
+        },
+        {
+          id: 'safety',
+          titleJa: '3. 安心・プライバシーのルール',
+          titleEn: '3. Safety & privacy rules',
+          options: [
+            { id: 'mask_pii', labelJa: '通報者の氏名・電話番号は公開画面で隠す', labelEn: 'Mask reporter name & phone publicly', defaultChecked: true },
+            { id: 'local_only', labelJa: '役場の箱の中だけで保管する', labelEn: 'Keep records strictly on City Hall hardware', defaultChecked: true },
+            { id: 'ringi_gate', labelJa: '公開前に課長の承認ハンコを必須にする', labelEn: 'Require manager stamp before publishing', defaultChecked: true },
+          ],
+        },
+      ],
+    };
+  }
+
+  // Generic clean town hall starter for any custom plain-language idea!
+  const shortTitle = text.slice(0, 26) || '町の業務管理アプリ';
+  return {
+    mode: 'replay',
+    provider: 'Replay Mode (zero-key deterministic)',
+    slug: isSnow ? 'snow-dispatch' : isKey ? 'facility-booking' : `town-app-${Date.now().toString(36).slice(-4)}`,
+    titleJa: isSnow ? '桜川町 除雪・路面パトロール台帳' : isKey ? '桜川町 施設・公用車予約台帳' : `桜川町 ${shortTitle}`,
+    titleEn: isSnow ? 'Sakuragawa Town Snow Removal Dispatch' : isKey ? 'Sakuragawa Town Facility & Vehicle Log' : `Sakuragawa Town: ${shortTitle}`,
+    departmentJa: '町役場 担当課',
+    departmentEn: 'Town Hall Operations',
+    statusFieldLabel: '対応状況',
+    statusOptions: ['受付済', '対応中', '完了', '要確認'],
+    columns: [
+      { slug: 'item_title', label: '対象・件名', type: 'text', pii: 'none', maskedSample: '中央エリア' },
+      { slug: 'district', label: '地区・場所', type: 'text', pii: 'none', maskedSample: '第一地区' },
+      { slug: 'notes', label: '内容・メモ', type: 'text', pii: 'none', maskedSample: '定例点検' },
+      { slug: 'target_date', label: '予定日', type: 'date', pii: 'none', maskedSample: '2026-12-05' },
+      { slug: 'contact_name', label: '担当者・連絡者', type: 'text', pii: 'name', maskedSample: '佐** **' },
+      { slug: 'phone_number', label: '連絡先電話', type: 'tel', pii: 'phone', maskedSample: '090-****-0000' },
+    ],
+    rows: [
+      { item_title: '中央エリア・午前の巡回', district: '第一地区（中央）', notes: `${shortTitle}（定例確認）`, target_date: '2026-12-05', contact_name: '田中 健', phone_number: '090-1111-0001' },
+      { item_title: '川沿いエリア・点検', district: '第二地区（河川敷）', notes: '現地で写真と状況を確認', target_date: '2026-12-05', contact_name: '鈴木 花子', phone_number: '080-2222-0002' },
+      { item_title: '山手地区・連絡対応', district: '第三地区（山手）', notes: '住民からの要望を確認中', target_date: '2026-12-06', contact_name: '佐藤 一郎', phone_number: '090-3333-0003' },
+      { item_title: '駅前エリア・定期チェック', district: '第四地区（駅前）', notes: '異常なし・次回予定登録済', target_date: '2026-12-06', contact_name: '山田 幸子', phone_number: '070-4444-0004' },
+    ],
+    mascotIntroJa: 'なるほど、そういうお仕事ですねばこ！あと3つだけ確認して、すぐ使える形にしますね。',
+    mascotIntroEn: 'Got it! Answer 3 quick questions and I’ll put together a calm, safe app for your team.',
+    questions: [
+      {
+        id: 'pain_points',
+        titleJa: '1. いま一番楽にしたいことは？',
+        titleEn: '1. What would help your team most?',
+        options: [
+          { id: 'field_phone', labelJa: '外出先からスマホで確認・更新できるようにしたい', labelEn: 'View and update easily from phones in the field', defaultChecked: true },
+          { id: 'excel_overwrite', labelJa: '紙やExcelの転記・二重入力をなくしたい', labelEn: 'Stop retyping paper notes into spreadsheets', defaultChecked: true },
+          { id: 'audit_needed', labelJa: '誰がいつ対応したか履歴を自動で残したい', labelEn: 'Keep a clean automatic log of updates', defaultChecked: true },
+        ],
+      },
+      {
+        id: 'users',
+        titleJa: '2. 主に誰が使いますか？',
+        titleEn: '2. Who will use this app?',
+        options: [
+          { id: 'clerk_pc', labelJa: '役場の担当職員（パソコン）', labelEn: 'Town hall clerks (desktop)', defaultChecked: true },
+          { id: 'field_pwa', labelJa: '現場スタッフ・協力員（スマホ）', labelEn: 'Field staff & helpers (phone)', defaultChecked: true },
+          { id: 'public_summary', labelJa: '公開画面（個人情報を隠した進捗一覧）', labelEn: 'Public progress view (personal info masked)', defaultChecked: true },
+        ],
+      },
+      {
+        id: 'safety',
+        titleJa: '3. 安心・プライバシーのルール',
+        titleEn: '3. Privacy & safety rules',
+        options: [
+          { id: 'mask_pii', labelJa: '氏名や電話番号は公開画面で自動マスクする', labelEn: 'Auto-mask names & phones on public view', defaultChecked: true },
+          { id: 'local_only', labelJa: 'データは役場の箱の中だけで保管する', labelEn: 'Store everything locally inside City Hall', defaultChecked: true },
+          { id: 'ringi_gate', labelJa: '公開前に課長の承認ハンコを必須にする', labelEn: 'Require manager approval stamp before publishing', defaultChecked: true },
+        ],
+      },
+    ],
+  };
+}
+
+/**
  * Step 2: Generate 3 friendly 50+-clerk questions from masked Excel schema + GBrain context.
  */
 export async function generateGuidedQuestions({ schemaSummary, problemText, brainHits, forceReplay = false }) {
@@ -219,7 +619,7 @@ export async function generateGuidedQuestions({ schemaSummary, problemText, brai
   const live = await tryLiveLLM(
     `You are Machibako, a warm Japanese municipal assistant helping a 50+ city hall clerk turn a spreadsheet into a safe local app.
 ONLY masked schema metadata is provided (never resident rows):
-${JSON.stringify({ schemaSummary, problemText, brainContext: brainHits?.slice(0, 3) })}
+${JSON.stringify({ schemaSummary, problemText: scrubPromptPii(problemText, 500), brainContext: brainHits?.slice(0, 3) })}
 
 Return JSON with keys:
 - mascotIntroJa (1 short warm Japanese sentence)
@@ -230,7 +630,21 @@ Keep language calm, plain, 50+-friendly, zero jargon.`,
   );
 
   if (live?.json?.questions?.length === 3) {
-    return { mode: 'live', provider: live.provider, ...live.json };
+    const badQ = /使いやすさ|満足度|最も重視|usability|priority|資源が不足|公務員/i;
+    const terse = live.json.questions.some(
+      (q) => !Array.isArray(q.options) || q.options.length < 3 || q.options.some((o) => String(o.labelJa || '').trim().length < 8)
+    );
+    const hasBad = live.json.questions.some((q) => badQ.test(`${q.titleJa || ''} ${q.titleEn || ''}`));
+    if (!terse && !hasBad) {
+      return {
+        mode: 'live',
+        provider: live.provider,
+        ...live.json,
+        mascotIntroJa: String(live.json.mascotIntroJa || replay.mascotIntroJa)
+          .replace(/ますですばこ/g, 'ますばこ')
+          .replace(/ですですばこ/g, 'ですばこ'),
+      };
+    }
   }
   return replay;
 }
@@ -249,19 +663,22 @@ export async function compileCivicSpec({
   unhardenedDraft = true,
   forceReplay = false,
 }) {
-  const isEvac = /避難|要支援|evac|名簿/i.test(`${schemaSummary.filename} ${problemText}`);
-  const isRoad = /道路|街灯|修繕|road|park|311/i.test(`${schemaSummary.filename} ${problemText}`);
-  let slug = 'machi-ledger';
-  if (isEvac) slug = 'hinan-meibo';
-  else if (isRoad) slug = 'road-repair';
-  else {
-    const stem = String(schemaSummary.filename || 'app')
-      .replace(/\.[^.]+$/, '')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 24);
-    slug = stem && stem.length >= 2 ? `${stem}-${Date.now().toString(36).slice(-3)}` : `civic-${Date.now().toString(36).slice(-4)}`;
+  const customBp = schemaSummary?.customBlueprint || null;
+  const isEvac = !customBp && /避難|要支援|evac|名簿/i.test(`${schemaSummary.filename} ${problemText}`);
+  const isRoad = !customBp && /道路|街灯|修繕|road|park|311/i.test(`${schemaSummary.filename} ${problemText}`);
+  let slug = customBp?.slug || 'machi-ledger';
+  if (!customBp) {
+    if (isEvac) slug = 'hinan-meibo';
+    else if (isRoad) slug = 'road-repair';
+    else {
+      const stem = String(schemaSummary.filename || 'app')
+        .replace(/\.[^.]+$/, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 24);
+      slug = stem && stem.length >= 2 ? `${stem}-${Date.now().toString(36).slice(-3)}` : `civic-${Date.now().toString(36).slice(-4)}`;
+    }
   }
 
   const safetyAns = answers?.safety || [];
@@ -270,14 +687,13 @@ export async function compileCivicSpec({
   const wantsOffline = painAns.length === 0 || painAns.includes('offline_quake') || painAns.includes('field_phone');
   const wantsRingi = safetyAns.length === 0 || safetyAns.includes('ringi_gate');
 
-  const baseFields = schemaSummary.columns.map((c) => {
+  const baseFields = schemaSummary.columns.map((c, idx) => {
     let publicVisibility = 'public';
     if (!unhardenedDraft) {
       if (c.pii === 'phone' || c.pii === 'name' || c.pii === 'email') publicVisibility = 'masked';
       else if (c.pii === 'address' || c.pii === 'postal') publicVisibility = 'district_only';
       else if (c.pii === 'birthdate' || c.pii === 'sensitive_health') publicVisibility = 'clerk_only';
     } else {
-      // Raw unhardened draft mirrors a typical vibe-coded app that forgets PII masking!
       publicVisibility = 'public';
     }
     return {
@@ -286,7 +702,7 @@ export async function compileCivicSpec({
       type: c.type || 'text',
       pii: c.pii || 'none',
       publicVisibility,
-      required: c.slug === 'full_name' || c.slug === 'district',
+      required: idx === 0 || c.slug === 'district',
     };
   });
 
@@ -294,11 +710,13 @@ export async function compileCivicSpec({
   if (!baseFields.some((f) => f.slug === 'evacuation_status' || f.slug === 'status')) {
     baseFields.push({
       slug: 'evacuation_status',
-      label: isEvac ? '安否・避難状況' : '対応ステータス',
+      label: customBp?.statusFieldLabel || (isEvac ? '安否・避難状況' : '対応ステータス'),
       type: 'select',
-      options: isEvac
-        ? ['未確認', '支援向かい中', '避難完了', '要緊急支援']
-        : ['受付済', '現場確認中', '修繕完了'],
+      options: customBp?.statusOptions || (
+        isEvac
+          ? ['未確認', '支援向かい中', '避難完了', '要緊急支援']
+          : ['受付済', '現場確認中', '修繕完了']
+      ),
       pii: 'none',
       publicVisibility: 'public',
       required: false,
@@ -308,10 +726,10 @@ export async function compileCivicSpec({
   const replaySpec = {
     slug,
     version: 1,
-    titleJa: isEvac ? 'さくら町 避難行動要支援者名簿アプリ' : 'さくら町 業務管理台帳アプリ',
-    titleEn: isEvac ? 'Sakura Town Evacuation-Assistance Roster' : 'Sakura Town Civic Operations Ledger',
-    departmentJa: isEvac ? '防災福祉課' : '建設管理課',
-    departmentEn: isEvac ? 'Disaster & Welfare Division' : 'Public Works Division',
+    titleJa: customBp?.titleJa || (isEvac ? '桜川町 避難行動要支援者名簿アプリ' : '桜川町 道路・施設管理アプリ'),
+    titleEn: customBp?.titleEn || (isEvac ? 'Sakuragawa Town Evacuation-Assistance Roster' : 'Sakuragawa Town Civic Operations App'),
+    departmentJa: customBp?.departmentJa || (isEvac ? '防災福祉課' : '建設管理課'),
+    departmentEn: customBp?.departmentEn || (isEvac ? 'Disaster & Welfare Division' : 'Public Works Division'),
     theme,
     primaryDisplayField: baseFields[0]?.slug || 'full_name',
     districtField: baseFields.find((f) => f.slug === 'district')?.slug || null,
@@ -331,18 +749,24 @@ export async function compileCivicSpec({
     answersSummary: answers || {},
   };
 
-  if (forceReplay) {
-    return { mode: 'replay', provider: 'Replay Mode (zero-key deterministic)', spec: replaySpec };
+  // If ideateAppFromPrompt already synthesized localized titles & status options, return cleanly without redundant LLM roundtrip!
+  if (forceReplay || customBp) {
+    const bpMode = customBp?.sourceMode || (forceReplay ? 'replay' : 'live');
+    return {
+      mode: bpMode,
+      provider: customBp?.sourceProvider || (bpMode === 'replay' ? 'Replay Mode (zero-key deterministic)' : (lastUsedProvider || 'live')),
+      spec: replaySpec,
+    };
   }
 
   const live = await tryLiveLLM(
-    `Compile metadata for a civic-spec.json in MachiBox (a Japanese town hall Mac Mini PWA + SQLite runtime for Sakura Town / さくら町).
+    `Compile metadata for a civic-spec.json in MachiBox (a Japanese town hall Mac Mini PWA + SQLite runtime for Sakuragawa Town / 桜川町).
 ONLY masked schema metadata is provided:
-${JSON.stringify({ schemaSummary, problemText, answers, theme, brainCitations: replaySpec.gbrainCitations })}
+${JSON.stringify({ schemaSummary, problemText: scrubPromptPii(problemText, 500), answers, theme, brainCitations: replaySpec.gbrainCitations })}
 
 Return JSON with keys:
-- titleJa (string, e.g. "さくら町 避難行動要支援者名簿アプリ")
-- titleEn (string, e.g. "Sakura Town Evacuation-Assistance Roster")
+- titleJa (string, e.g. "桜川町 避難行動要支援者名簿アプリ")
+- titleEn (string, e.g. "Sakuragawa Town Evacuation-Assistance Roster")
 - departmentJa (string, e.g. "防災福祉課")
 - departmentEn (string, e.g. "Disaster & Welfare Division")
 - statusFieldLabel (string, Japanese label for resident/case field workflow status, e.g. "安否・避難状況")
@@ -463,7 +887,7 @@ Return JSON: { summaryJa, summaryEn }`,
  * Returns a spec diff + safe additive SQLite migration + Ringi rationale.
  */
 export async function planDay2Migration({ spec, requestText, forceReplay = false }) {
-  const text = String(requestText || '').trim();
+  const text = scrubPromptPii(requestText, 400);
 
   // Try live LLM first
   const live = await tryLiveLLM(
@@ -516,7 +940,7 @@ Design ONE safe additive schema change for SQLite (ALWAYS store as TEXT column; 
         field: f,
         sql: safeSql,
         ringiTitleJa: live.json.ringiTitleJa || `「${f.label}」項目の追加`,
-        ringiReasonJa: live.json.ringiReasonJa || '既存データを保持したまま新項目を安全に追加します。',
+        ringiReasonJa: String(live.json.ringiReasonJa || 'これまでの記録を保持したまま新項目を安全に追加します。').replaceAll('市民', '町民'),
         ringiReasonEn: live.json.ringiReasonEn || `Adds "${f.label}" safely via shadow-DB migration with zero data loss.`,
       },
     };

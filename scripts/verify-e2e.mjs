@@ -183,12 +183,64 @@ try {
   const htmlRes = await get(`/a/${slug}`);
   if (fs.existsSync(path.resolve(process.cwd(), 'dist/index.html'))) {
     assert.ok(htmlRes.text.includes(`/api/apps/${slug}/manifest.webmanifest`), 'Server must inject per-app PWA manifest on /a/:slug');
-    console.log(`[PASS 9/9] Server-side dynamic PWA manifest injected on /a/${slug}.`);
+    console.log(`[PASS 9/10] Server-side dynamic PWA manifest injected on /a/${slug}.`);
   } else {
-    console.log(`[PASS 9/9] Skipping dist/index.html manifest check (run npm run build first).`);
+    console.log(`[PASS 9/10] Skipping dist/index.html manifest check (run npm run build first).`);
   }
 
-  console.log('\nALL 9 HARDENED VERIFICATION GATES PASSED.');
+  // 10. Goal-First Prompt-Only App Creation ("I need something to water my city's plants") + Proposals API + Redacted Probe Command
+  const propRes = await get('/api/brain/proposals');
+  assert.equal(propRes.status, 200);
+  assert.equal(propRes.data.town.nameJa, '桜川町');
+  assert.equal(propRes.data.featured.length, 6);
+  assert.ok(propRes.data.allPlaybooks.length >= 12, 'Expected 12 real GBrain playbooks');
+
+  const ideaRes = await post('/api/factory/ideate', {
+    problemText: "I need something to water my city's plants",
+  });
+  assert.equal(ideaRes.status, 200);
+  assert.ok(ideaRes.data.sessionId, 'Ideate must return sessionId');
+  assert.equal(ideaRes.data.questions.length, 3, 'Ideate must return 3 plain questions');
+  assert.ok(ideaRes.data.previewRows.length >= 4, 'Ideate must synthesize starter rows');
+
+  const plantProv = await post('/api/factory/provision', {
+    sessionId: ideaRes.data.sessionId,
+    problemText: "I need something to water my city's plants",
+    answers: { safety: ['mask_pii', 'local_only', 'ringi_gate'] },
+    theme: 'warm-town',
+  });
+  assert.equal(plantProv.status, 200);
+  const plantSlug = plantProv.data.summary.slug;
+
+  const plantHarden = await post(`/api/factory/harden/${plantSlug}`);
+  assert.equal(plantHarden.status, 200);
+  assert.equal(plantHarden.data.afterReport.allPassed, true, 'Prompt-only app must pass 6/6 security probes');
+  const piiProbe = plantHarden.data.afterReport.probes.find((p) => p.id === 'PII_LEAK');
+  assert.ok(piiProbe.command.includes('<REDACTED_PII_SAMPLE>'), 'PII_LEAK command must not echo raw PII');
+
+  const plantApprove = await post(`/api/factory/approve/${plantSlug}`, {}, { 'X-Manager-Pin': '8888' });
+  assert.equal(plantApprove.status, 200);
+  assert.equal(plantApprove.data.summary.status, 'live');
+  const plantPub = await get(`/api/apps/${plantSlug}/public/records`);
+  assert.equal(plantPub.status, 200);
+  assert.ok(plantPub.data.records.length >= 4);
+
+  // Verify /detail and /qr PNG endpoints work cleanly (zero SPA HTML fallback!)
+  const detRes = await get(`/api/apps/${plantSlug}/detail`);
+  assert.equal(detRes.status, 200);
+  assert.ok(detRes.data.spec?.titleJa, '/detail must return sanitized spec');
+  const qrRes = await fetch(`${BASE}/api/apps/${plantSlug}/qr`);
+  assert.equal(qrRes.status, 200);
+  assert.ok((qrRes.headers.get('content-type') || '').includes('image/png'), '/qr must return image/png');
+
+  // Clean up test plant app (and any suffixed test evacuation app) so Sakuragawa Town starts clean
+  fs.rmSync(path.resolve(process.cwd(), 'data/apps', plantSlug), { recursive: true, force: true });
+  if (slug !== 'hinan-meibo') {
+    fs.rmSync(path.resolve(process.cwd(), 'data/apps', slug), { recursive: true, force: true });
+  }
+  console.log(`[PASS 10/10] Goal-first prompt-only app ("water my city's plants" -> ${plantSlug}) + live-app overwrite guard (${slug}) + 6 GBrain proposals passed.`);
+
+  console.log('\nALL 10 HARDENED VERIFICATION GATES PASSED.');
 } finally {
   server.close();
   await closeGbrainClient();
