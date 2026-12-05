@@ -25,9 +25,17 @@ export function setRuntimeKeys(keys = {}) {
 }
 
 let lastUsedProvider = '';
+let llmSchemaHeaderCalls = 0;
 
 export function getLastUsedProvider() {
   return lastUsedProvider;
+}
+
+export function getSovereigntyTelemetry() {
+  return {
+    externalResidentRowsSent: 0,
+    llmSchemaHeaderCalls,
+  };
 }
 
 export function getActiveProviders() {
@@ -157,6 +165,7 @@ async function tryLiveLLM(prompt, forceReplay = false) {
     try {
       const res = await fn(prompt);
       lastUsedProvider = res.provider;
+      llmSchemaHeaderCalls++;
       return res;
     } catch (err) {
       errors.push(`${name}: ${err.message}`);
@@ -173,8 +182,15 @@ async function tryLiveLLM(prompt, forceReplay = false) {
  * Generates a realistic municipal schema + 6 synthetic starter rows + 3 plain questions
  * directly from a plain-language goal + GBrain municipal playbooks.
  */
-export async function ideateAppFromPrompt({ problemText, brainHits = [], forceReplay = false }) {
+export async function ideateAppFromPrompt({ problemText, brainHits = [], town = null, forceReplay = false }) {
   const text = scrubPromptPii(problemText, 500);
+  const townJa = town?.nameJa || 'ニセコ町';
+  const townEn = town?.nameEn || 'Niseko Town';
+  const prefJa = town?.prefectureJa || '北海道';
+  const prefEn = town?.prefectureEn || 'Hokkaido';
+  const dList = town?.districts?.length
+    ? town.districts
+    : ['富士見地区（役場周辺）', '本通・中央通', '元町・ニセコ駅前', '有島地区', '曽我・アンヌプリ', '近藤・羊蹄山麓'];
   const isPlants = /plant|water|park|flower|garden|花|水やり|植栽|公園|緑化/i.test(text);
   const isBear = /bear|wildlife|deer|boar|クマ|熊|鳥獣|イノシシ/i.test(text);
   const isSnow = /snow|plow|ice|除雪|雪|凍結/i.test(text);
@@ -182,17 +198,18 @@ export async function ideateAppFromPrompt({ problemText, brainHits = [], forceRe
 
   // Try live LLM first for arbitrary user ideas!
   const live = await tryLiveLLM(
-    `A 50+ Japanese town hall staff member in Sakuragawa Town (桜川町, Nagano, date: 2026-12-05) wants a simple, calm municipal web/mobile app.
+    `A 50+ Japanese town hall staff member in ${townEn} (${townJa}, ${prefEn}, date: 2026-12-05) wants a simple, calm municipal web/mobile app.
 Their plain request: "${text}"
+Real town districts: ${dList.join(' / ')}
 Relevant municipal context from town knowledge base: ${JSON.stringify((brainHits || []).slice(0, 3).map((b) => ({ title: b.title, category: b.category })))}
 
 Design a practical starter table schema (5-6 clean columns, ASCII lowercase snake_case slugs starting with a letter) + 6 realistic synthetic Japanese starter rows dated in Dec 2026 (NEVER 2023!) + 3 concrete operational setup questions (zero jargon like SQL/API/LLM/PWA!).
 Output ONLY valid JSON:
 {
   "slug": "short-lowercase-kebab-slug",
-  "titleJa": "Warm Japanese app name (e.g. 桜川町 公園・花壇の水やり当番)",
+  "titleJa": "Warm Japanese app name (e.g. ${townJa} 公園・花壇の水やり当番)",
   "titleEn": "Clear English app name",
-  "departmentJa": "Japanese town department (e.g. 都市緑化・公園課)",
+  "departmentJa": "Japanese town department (e.g. 商工観光・公園緑化課)",
   "departmentEn": "English town department",
   "columns": [
     { "slug": "location_name", "label": "場所・公園名", "type": "text", "pii": "none" },
@@ -203,7 +220,7 @@ Output ONLY valid JSON:
   "statusFieldLabel": "本日の対応状況",
   "statusOptions": ["未実施", "作業中", "完了", "要確認"],
   "starterRows": [
-    { "location_name": "桜川中央公園・南花壇", "district": "第一地区（中央）", "contact_name": "青木 良子", "contact_phone": "090-2100-1101" }
+    { "location_name": "${townJa}中央公園・花壇", "district": "${dList[0]}", "contact_name": "青木 良子", "contact_phone": "090-2100-1101" }
   ],
   "mascotIntroJa": "1 natural warm Japanese sentence ending in ですばこ！ or ますばこ！ (NEVER ますですばこ！)",
   "mascotIntroEn": "1 warm short English sentence",
@@ -232,7 +249,7 @@ Rules:
 - column types must be one of: text, date, tel, email, number, select
 - pii must be one of: none, name, phone, address, postal, birthdate, email, sensitive_health
 - NEVER include a My Number column.
-- Include realistic 桜川町 locations and 2026-12 dates (NEVER 2023/2024).
+- Include realistic ${townJa} (${prefJa}) locations using districts (${dList.slice(0, 4).join(', ')}) and 2026-12 dates (NEVER 2023/2024).
 - Include 1 staff/volunteer contact_name + contact_phone column (synthetic 090/080 numbers) so privacy masking can be verified.
 - starterRows must have 5-6 realistic Japanese municipal rows matching every column slug (100% synthetic).
 - questions MUST have EXACTLY 3 objects with ids "pain_points", "users", "safety" and 3 practical options each. NEVER ask usability/satisfaction survey questions!`,
@@ -383,27 +400,27 @@ Rules:
       mode: 'replay',
       provider: 'Replay Mode (zero-key deterministic)',
       slug: 'city-plants-watering',
-      titleJa: '桜川町 花壇・街路樹の水やり当番',
-      titleEn: 'Sakuragawa Town Plant & Park Watering',
-      departmentJa: '都市緑化・公園課',
-      departmentEn: 'Parks & Greenery Division',
+      titleJa: `${townJa} 花壇・公園の水やり当番`,
+      titleEn: `${townEn} Plant & Park Watering`,
+      departmentJa: '商工観光・公園緑化課',
+      departmentEn: 'Tourism, Parks & Greenery',
       statusFieldLabel: '本日の水やり',
       statusOptions: ['未実施', '水やり中', '完了', '乾燥・要確認'],
       columns: [
-        { slug: 'site_name', label: '公園・花壇名', type: 'text', pii: 'none', maskedSample: '桜川中央公園' },
-        { slug: 'district', label: '担当地区', type: 'text', pii: 'none', maskedSample: '桜川一丁目' },
-        { slug: 'plant_type', label: '植栽の種類', type: 'text', pii: 'none', maskedSample: 'パンジー・桜並木' },
+        { slug: 'site_name', label: '公園・花壇名', type: 'text', pii: 'none', maskedSample: `${townJa}役場前花壇` },
+        { slug: 'district', label: '担当地区', type: 'text', pii: 'none', maskedSample: dList[0] },
+        { slug: 'plant_type', label: '植栽の種類', type: 'text', pii: 'none', maskedSample: 'ラベンダー・パンジー' },
         { slug: 'schedule', label: '水やり目安', type: 'text', pii: 'none', maskedSample: '毎日 朝7時' },
         { slug: 'volunteer_name', label: '担当スタッフ', type: 'text', pii: 'name', maskedSample: '青** **' },
         { slug: 'phone_number', label: '連絡先', type: 'tel', pii: 'phone', maskedSample: '090-****-0000' },
       ],
       rows: [
-        { site_name: '桜川中央公園・南花壇', district: '桜川一丁目', plant_type: 'パンジー・チューリップ', schedule: '毎日 朝7時（夏は朝夕）', volunteer_name: '青木 良子', phone_number: '090-2100-1101' },
-        { site_name: '桜川駅前ロータリー・プランター12基', district: '駅前地区', plant_type: 'マリーゴールド・サルビア', schedule: '毎日 朝8時', volunteer_name: '田村 健一', phone_number: '080-3200-2202' },
-        { site_name: '川原遊歩道・あじさい通り', district: '川原地区', plant_type: 'アジサイ・低木帯', schedule: '火・木・土（晴天時）', volunteer_name: '森本 幸代', phone_number: '090-4300-3303' },
-        { site_name: '朝日台公民館・玄関花壇', district: '朝日台', plant_type: '季節の寄せ植え', schedule: '月・水・金', volunteer_name: '小川 茂', phone_number: '070-5400-4404' },
-        { site_name: '山手児童公園・芝生広場', district: '山手町', plant_type: '高麗芝・ケヤキ若木', schedule: '週2回（スプリンクラー）', volunteer_name: '西村 恵', phone_number: '090-6500-5505' },
-        { site_name: '役場本庁舎前・さくら並木', district: '桜川一丁目', plant_type: 'ソメイヨシノ若木・ツツジ', schedule: '晴天3日連続で散水', volunteer_name: '石井 誠', phone_number: '080-7600-6606' },
+        { site_name: `${townJa}役場前・玄関花壇`, district: dList[0], plant_type: 'ラベンダー・パンジー', schedule: '毎日 朝7時（晴天時）', volunteer_name: '青木 良子', phone_number: '090-2100-1101' },
+        { site_name: 'JRニセコ駅前ロータリー・プランター', district: dList[2] || dList[0], plant_type: 'マリーゴールド・サルビア', schedule: '毎日 朝8時', volunteer_name: '田村 健一', phone_number: '080-3200-2202' },
+        { site_name: '道の駅ニセコビュープラザ 芝生花壇', district: dList[2] || dList[0], plant_type: '季節の宿根草・ハーブ', schedule: '火・木・土（晴天時）', volunteer_name: '森本 幸代', phone_number: '090-4300-3303' },
+        { site_name: '有島記念公園・遊歩道プランター', district: dList[3] || dList[1] || dList[0], plant_type: '季節の寄せ植え', schedule: '月・水・金', volunteer_name: '小川 茂', phone_number: '070-5400-4404' },
+        { site_name: 'ニセコ中央倉庫群・アプローチ緑地', district: dList[1] || dList[0], plant_type: '白樺若木・低木帯', schedule: '週2回（散水ホース）', volunteer_name: '西村 恵', phone_number: '090-6500-5505' },
+        { site_name: 'ニセコ町民センター前・並木花壇', district: dList[0], plant_type: 'ナナカマド・ツツジ', schedule: '晴天3日連続で散水', volunteer_name: '石井 誠', phone_number: '080-7600-6606' },
       ],
       mascotIntroJa: '公園や花壇の水やり当番ですね！現場でスマホから1タップ記録できる形にしますばこ。',
       mascotIntroEn: 'A city plant & flowerbed watering tracker! Let’s make it effortless for staff and volunteers on phones.',

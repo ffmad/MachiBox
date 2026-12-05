@@ -9,41 +9,39 @@ import {
   queryRecords,
 } from './app-runtime.mjs';
 import { ensureTownDbSeeded } from './town-db.mjs';
+import { DEFAULT_TOWN_PRESET } from './town-presets.mjs';
 
 /**
- * Fictional Municipal Town Profile & Real SQLite Database Seeder
- * Town: 桜川町 (Sakuragawa Town, Pop. 8,420)
+ * Real-Geography Municipal Sandbox & SQLite Database Seeder
+ * Default Town: ニセコ町 (Niseko Town, Hokkaido, JIS 01395-1, Pop. 5,061 — Demo Sandbox)
  *
  * Idempotently seeds 3 real, security-hardened, Ringi-approved local SQLite apps
- * under data/apps/<slug>/ so "Your Apps" immediately opens onto a living town hall
- * (without overwriting any existing user apps or edits!).
- *
- * Note: "city-plants-watering" is intentionally NOT pre-seeded so clerks/judges
- * can type "I need something to water my city's plants" and watch Machibako build
- * a brand-new 4th SQLite app live in seconds.
+ * under data/apps/<slug>/ grounded in real Niseko districts, landmarks, Google Maps links,
+ * and local field photos — with 100% synthetic resident records (zero real PII!).
  */
 
 export const TOWN_PROFILE = {
-  slug: 'sakuragawa',
-  nameJa: '桜川町',
-  nameEn: 'Sakuragawa Town',
-  prefectureJa: '長野県',
-  prefectureEn: 'Nagano Pref.',
-  population: 8420,
-  staffCount: 48,
-  sloganJa: '川と桜が寄り添う、静かな暮らし',
-  sloganEn: 'A quiet riverside town of 8,420 residents',
-  crestUrl: '/mascots/sakuragawa-crest.png',
-  mayorOfficeJa: '桜川町役場 総務防災課',
-  mayorOfficeEn: 'Sakuragawa Town Hall',
+  ...DEFAULT_TOWN_PRESET,
+  staffCount: 6,
+  mayorOfficeJa: 'ニセコ町役場 総務・企画環境課（デモ環境）',
+  mayorOfficeEn: 'Niseko Town Hall (Demo Sandbox)',
 };
+
+const NISEKO_DISTRICT_MAP = [
+  '富士見地区（役場周辺）',
+  '本通・中央通',
+  '元町・ニセコ駅前',
+  '有島地区',
+  '曽我・アンヌプリ',
+  '近藤・羊蹄山麓',
+];
 
 export function ensureSakuragawaTownSeeded() {
   ensureTownDbSeeded();
   if (process.env.MACHIBOX_SKIP_SEED === '1') return [];
   const seeded = [];
 
-  // 1. Evacuation Assistance Roster (Real Kami-Excel -> SQLite, 20 My Numbers stripped)
+  // 1. Niseko Evacuation-Assistance Roster (Real Kami-Excel -> SQLite, 20 My Numbers stripped locally)
   if (!getAppSpec('hinan-meibo')) {
     const sampleFile = path.resolve(process.cwd(), 'sample-data/hinan-yoshien-meibo-kami-excel.xlsx');
     if (fs.existsSync(sampleFile)) {
@@ -72,23 +70,41 @@ export function ensureSakuragawaTownSeeded() {
         required: false,
       });
 
+      // Localize synthetic districts cleanly to real Niseko neighborhoods while preserving synthetic names/phones/dates
+      const districtSlug = fields.find((f) => f.slug === 'district')?.slug;
+      const addrSlug = fields.find((f) => f.pii === 'address')?.slug;
+      const postalSlug = fields.find((f) => f.pii === 'postal')?.slug;
+      const localizedRows = parsed.rows.map((r, i) => {
+        const next = { ...r };
+        const nd = NISEKO_DISTRICT_MAP[i % NISEKO_DISTRICT_MAP.length];
+        if (districtSlug) next[districtSlug] = nd;
+        if (addrSlug && next[addrSlug]) {
+          const area = nd.replace(/（.*）/, '');
+          next[addrSlug] = `北海道虻田郡ニセコ町字${area.split('・')[0]}${10 + i * 3}番地${(i % 4) + 1}`;
+        }
+        if (postalSlug && next[postalSlug]) {
+          next[postalSlug] = `048-15${String(10 + (i % 50)).padStart(2, '0')}`;
+        }
+        return next;
+      });
+
       provisionApp({
         spec: {
           slug: 'hinan-meibo',
           version: 1,
-          titleJa: '桜川町 避難行動要支援者名簿',
-          titleEn: 'Sakuragawa Evacuation-Assistance Roster',
-          departmentJa: '防災福祉課',
-          departmentEn: 'Disaster & Welfare Division',
+          titleJa: 'ニセコ町 避難行動要支援者名簿',
+          titleEn: 'Niseko Evacuation-Assistance Roster',
+          departmentJa: '防災・町民生活課',
+          departmentEn: 'Disaster & Resident Welfare',
           theme: 'civic-paper',
           branding: {
             logoUrl: '/app-icons/evacuation.png',
             accentColor: '#B83227',
-            taglineJa: '停電時も手元で守る避難支援名簿',
-            taglineEn: 'Offline field roster for neighborhood rescue',
+            taglineJa: '吹雪・停電時も手元で守る避難支援名簿',
+            taglineEn: 'Offline field roster for winter & quake rescue',
           },
           primaryDisplayField: fields[0]?.slug || 'full_name',
-          districtField: fields.find((f) => f.slug === 'district')?.slug || null,
+          districtField: districtSlug || null,
           fields,
           security: {
             clerkPin: '2026',
@@ -108,16 +124,15 @@ export function ensureSakuragawaTownSeeded() {
           ],
           answersSummary: { seeded: true },
         },
-        rows: parsed.rows,
+        rows: localizedRows,
         blockedColumns: parsed.blockedColumns,
         importStats: parsed.stats,
       });
 
       approveAndPublishApp('hinan-meibo', {
-        approverName: '佐藤 課長（防災福祉課）',
-        ringiSummary: '桜川町 初期稼働アプリ（デモ用初期データ・マイナンバー除去＆職員PIN保護有効）',
+        approverName: '佐藤 健一（防災・町民生活課・課長）',
+        ringiSummary: 'ニセコ町デモ環境 初期稼働アプリ（合成データ・マイナンバー20件ローカル除外・職員PIN保護済）',
       });
-      // Realistic live drill state across a few rows
       const recs = queryRecords('hinan-meibo', { role: 'clerk', pin: '2026' }).records || [];
       const statusSamples = [
         [0, '避難完了'],
@@ -136,73 +151,90 @@ export function ensureSakuragawaTownSeeded() {
     }
   }
 
-  // 2. Road & Streetlight Repair Ledger (Real Kami-Excel + Sakuragawa spots -> SQLite)
+  // 2. Niseko Roads, Snow Patrol & Streetlight Repairs (with real local Niseko places & field photos!)
   if (!getAppSpec('road-repair')) {
-    const sampleFile = path.resolve(process.cwd(), 'sample-data/road-repair-kami-excel.xlsx');
-    let parsed = null;
-    if (fs.existsSync(sampleFile)) {
-      parsed = parseKamiExcel(fs.readFileSync(sampleFile), 'road-repair-kami-excel.xlsx');
-    }
-    const columns = parsed?.columns?.length
-      ? parsed.columns
-      : [
-          { slug: 'location', label: '場所・目印', type: 'text', pii: 'none' },
-          { slug: 'district', label: '地区', type: 'text', pii: 'none' },
-          { slug: 'issue', label: '不具合の内容', type: 'text', pii: 'none' },
-          { slug: 'reporter_name', label: '通報者氏名', type: 'text', pii: 'name' },
-          { slug: 'reporter_phone', label: '連絡先', type: 'tel', pii: 'phone' },
-        ];
-    const fields = columns.map((c, idx) => {
-      let publicVisibility = 'public';
-      if (c.pii === 'phone' || c.pii === 'name' || c.pii === 'email') publicVisibility = 'masked';
-      else if (c.pii === 'address' || c.pii === 'postal') publicVisibility = 'district_only';
-      else if (c.pii === 'birthdate' || c.pii === 'sensitive_health') publicVisibility = 'clerk_only';
-      return {
-        slug: c.slug,
-        label: c.label,
-        type: c.type || 'text',
-        pii: c.pii || 'none',
-        publicVisibility,
-        required: idx === 0,
-      };
-    });
-    if (!fields.some((f) => f.slug === 'evacuation_status' || f.slug === 'status')) {
-      fields.push({
+    const fields = [
+      { slug: 'location', label: '場所・目印', type: 'text', pii: 'none', publicVisibility: 'public', required: true },
+      { slug: 'district', label: '地区', type: 'text', pii: 'none', publicVisibility: 'public', required: true },
+      { slug: 'issue', label: '現場の状況・不具合', type: 'text', pii: 'none', publicVisibility: 'public', required: false },
+      { slug: 'photo_url', label: '現場写真', type: 'photo', pii: 'none', publicVisibility: 'public', required: false },
+      { slug: 'reporter_name', label: '通報者氏名', type: 'text', pii: 'name', publicVisibility: 'masked', required: false },
+      { slug: 'reporter_phone', label: '連絡先', type: 'tel', pii: 'phone', publicVisibility: 'masked', required: false },
+      {
         slug: 'evacuation_status',
-        label: '修繕状況',
+        label: '対応状況',
         type: 'select',
-        options: ['受付済', '現場確認中', '修繕完了'],
+        options: ['受付済', '現場確認中', '対応完了'],
         pii: 'none',
         publicVisibility: 'public',
         required: false,
-      });
-    }
-    const rows = parsed?.rows?.length
-      ? parsed.rows
-      : [
-          { location: '桜川橋 北詰 街灯14号', district: '川原地区', issue: 'LED点滅・夜間暗がり', reporter_name: '中村 浩', reporter_phone: '090-1200-4411' },
-          { location: '朝日台小学校 通学路カーブミラー', district: '朝日台', issue: '角度ずれ（強風後）', reporter_name: '木村 美咲', reporter_phone: '080-2300-5522' },
-          { location: '桜川駅前 駐輪場入口の舗装', district: '駅前地区', issue: 'アスファルトひび割れ・水たまり', reporter_name: '林 健太', reporter_phone: '090-3400-6633' },
-          { location: '山手町 3丁目 側溝グレーチング', district: '山手町', issue: 'ガタつき・異音', reporter_name: '松本 洋子', reporter_phone: '070-4500-7744' },
-        ];
+      },
+    ];
+    const rows = [
+      {
+        location: '道道66号 富士見通学路（ニセコ町役場北側）',
+        district: '富士見地区（役場周辺）',
+        issue: '吹きだまりによる歩道狭小・早朝除雪および凍結砂散布が必要',
+        photo_url: '/town/field-snow-road.jpg',
+        reporter_name: '中村 浩',
+        reporter_phone: '090-1200-4411',
+        evacuation_status: '現場確認中',
+      },
+      {
+        location: '道の駅ニセコビュープラザ 入口交差点 街灯14号',
+        district: '元町・ニセコ駅前',
+        issue: 'LED街灯の点滅（夕方の横断歩道が見えづらい）',
+        photo_url: '/town/niseko-station.jpg',
+        reporter_name: '木村 美咲',
+        reporter_phone: '080-2300-5522',
+        evacuation_status: '受付済',
+      },
+      {
+        location: '有島記念館前 公園歩道・外灯',
+        district: '有島地区',
+        issue: '落ち葉・雪解け水による側溝詰まりの点検',
+        photo_url: '/town/field-park-flowers.jpg',
+        reporter_name: '林 健太',
+        reporter_phone: '090-3400-6633',
+        evacuation_status: '受付済',
+      },
+      {
+        location: 'ニセコ大橋 北詰 カーブミラー',
+        district: '本通・中央通',
+        issue: '強風による角度ずれ（要調整）',
+        photo_url: '',
+        reporter_name: '松本 洋子',
+        reporter_phone: '070-4500-7744',
+        evacuation_status: '対応完了',
+      },
+      {
+        location: '曽我・アンヌプリ連絡道 退避帯',
+        district: '曽我・アンヌプリ',
+        issue: '融雪剤ボックス補充およびポール破損確認',
+        photo_url: '',
+        reporter_name: '斉藤 健',
+        reporter_phone: '090-6100-9912',
+        evacuation_status: '現場確認中',
+      },
+    ];
 
     provisionApp({
       spec: {
         slug: 'road-repair',
         version: 1,
-        titleJa: '桜川町 道路・街灯補修台帳',
-        titleEn: 'Sakuragawa Road & Streetlight Repairs',
-        departmentJa: '建設管理課',
-        departmentEn: 'Public Works Division',
+        titleJa: 'ニセコ町 道路・除雪・街灯台帳',
+        titleEn: 'Niseko Roads, Snow & Streetlights',
+        departmentJa: '建設・除雪管理課',
+        departmentEn: 'Public Works & Snow Control',
         theme: 'civic-paper',
         branding: {
           logoUrl: '/app-icons/roads.png',
           accentColor: '#1E4268',
-          taglineJa: '現場から1タップで進む修繕台帳',
-          taglineEn: '1-tap field log for streetlights & roads',
+          taglineJa: '現場写真と地図リンクで1タップ共有',
+          taglineEn: '1-tap field log with photos & map links',
         },
-        primaryDisplayField: fields[0]?.slug || 'location',
-        districtField: fields.find((f) => f.slug === 'district')?.slug || null,
+        primaryDisplayField: 'location',
+        districtField: 'district',
         fields,
         security: {
           clerkPin: '2026',
@@ -215,26 +247,23 @@ export function ensureSakuragawaTownSeeded() {
           offlinePwaEnabled: true,
           ringiGateRequired: true,
         },
-        gbrainCitations: ['[[use-cases/02-road-streetlight-repair]]'],
+        gbrainCitations: ['[[use-cases/02-road-park-311]]', '[[use-cases/11-snow-removal-dispatch]]'],
         answersSummary: { seeded: true },
       },
       rows,
-      blockedColumns: parsed?.blockedColumns || [],
-      importStats: parsed?.stats || { filename: 'road-repair-seeded', totalRows: rows.length },
+      blockedColumns: [],
+      importStats: { filename: 'niseko-road-snow.seeded', totalRows: rows.length },
     });
 
     approveAndPublishApp('road-repair', {
-      approverName: '佐藤 課長（総務防災課）',
-      ringiSummary: '桜川町 初期稼働アプリ（デモ用初期データ・通報者連絡先マスク有効）',
+      approverName: '佐藤 健一（防災・町民生活課・課長）',
+      ringiSummary: 'ニセコ町デモ環境 初期稼働アプリ（現場写真ローカル保存・通報者連絡先マスク有効）',
     });
-    const recs = queryRecords('road-repair', { role: 'clerk', pin: '2026' }).records || [];
-    if (recs[0]) updateRecord('road-repair', recs[0].id, { evacuation_status: '現場確認中' }, { pin: '2026' });
-    if (recs[1]) updateRecord('road-repair', recs[1].id, { evacuation_status: '修繕完了' }, { pin: '2026' });
     seeded.push('road-repair');
   }
 
-  // 3. Sakuragawa Community Hall & Official Vehicle Booking (Prompt-built example in real SQLite)
-  if (!getAppSpec('sakuragawa-facilities')) {
+  // 3. Niseko Community Center & Town Vehicle Booking (Real Niseko facilities!)
+  if (!getAppSpec('niseko-facilities')) {
     const fields = [
       { slug: 'facility_name', label: '施設・車両名', type: 'text', pii: 'none', publicVisibility: 'public', required: true },
       { slug: 'district', label: 'エリア', type: 'text', pii: 'none', publicVisibility: 'public', required: true },
@@ -253,28 +282,28 @@ export function ensureSakuragawaTownSeeded() {
       },
     ];
     const rows = [
-      { facility_name: '桜川中央公民館 第1和室', district: '桜川一丁目', next_slot: '明日 10:00〜12:00（俳句会）', capacity_note: '24名・お茶道具あり', contact_name: '小林 節子', contact_phone: '090-5100-8811', evacuation_status: '予約可' },
-      { facility_name: '川原地区集会所 多目的室', district: '川原地区', next_slot: '本日 14:00〜16:00（民生委員会）', capacity_note: '40名・プロジェクター可', contact_name: '渡辺 勇', contact_phone: '080-5200-8822', evacuation_status: '利用中' },
-      { facility_name: '朝日台 学習図書コーナー', district: '朝日台', next_slot: '本日 17:00まで開放中', capacity_note: '16席・Wi-Fiあり', contact_name: '伊藤 恵美', contact_phone: '090-5300-8833', evacuation_status: '予約可' },
-      { facility_name: '公用車 福祉ワゴン（1号車）', district: '役場本庁舎', next_slot: '明日 09:00〜15:00（健診送迎）', capacity_note: '車椅子リフト付・AT', contact_name: '加藤 隆', contact_phone: '080-5400-8844', evacuation_status: '予約可' },
-      { facility_name: '公用車 軽トラック（資材用）', district: '役場本庁舎', next_slot: '本日 現場パトロール使用中', capacity_note: '4WD・スコップ積載', contact_name: '山本 誠', contact_phone: '090-5500-8855', evacuation_status: '利用中' },
-      { facility_name: '桜川体育館 会議室B', district: '山手町', next_slot: '土曜 09:00〜12:00 空き', capacity_note: '18名・エアコン整備済', contact_name: '吉田 弘', contact_phone: '070-5600-8866', evacuation_status: '予約可' },
+      { facility_name: 'ニセコ町民センター 大ホール', district: '富士見地区（役場周辺）', next_slot: '明日 10:00〜12:00（住民まちづくり懇談会）', capacity_note: '120名・プロジェクター／同時通訳ブース可', contact_name: '小林 節子', contact_phone: '090-5100-8811', evacuation_status: '予約可' },
+      { facility_name: 'あそぶっく（ニセコ町図書館）学習室', district: '富士見地区（役場周辺）', next_slot: '本日 14:00〜16:00（読み聞かせ準備）', capacity_note: '24席・Wi-Fi・床暖房あり', contact_name: '渡辺 勇', contact_phone: '080-5200-8822', evacuation_status: '利用中' },
+      { facility_name: 'ニセコ中央倉庫群 多目的スペース', district: '元町・ニセコ駅前', next_slot: '土曜 09:00〜15:00（冬のマルシェ設営）', capacity_note: '歴史的石造倉庫・ストーブ完備', contact_name: '伊藤 恵美', contact_phone: '090-5300-8833', evacuation_status: '予約可' },
+      { facility_name: '公用車 4WD福祉ワゴン（1号車）', district: '富士見地区（役場周辺）', next_slot: '明日 08:30〜14:00（倶知安厚生病院送迎）', capacity_note: '冬タイヤ・車椅子リフト付', contact_name: '加藤 隆', contact_phone: '080-5400-8844', evacuation_status: '予約可' },
+      { facility_name: '公用車 除雪パトロール軽トラ（2号車）', district: '本通・中央通', next_slot: '本日 道路巡回出動中', capacity_note: '4WD・凍結防止剤・スコップ積載', contact_name: '山本 誠', contact_phone: '090-5500-8855', evacuation_status: '利用中' },
+      { facility_name: '有島記念館 地域会議室', district: '有島地区', next_slot: '日曜 13:00〜16:00 空き', capacity_note: '18名・羊蹄山眺望コーナー併設', contact_name: '吉田 弘', contact_phone: '070-5600-8866', evacuation_status: '予約可' },
     ];
 
     provisionApp({
       spec: {
-        slug: 'sakuragawa-facilities',
+        slug: 'niseko-facilities',
         version: 1,
-        titleJa: '桜川町 公民館・公用車予約',
-        titleEn: 'Sakuragawa Hall & Vehicle Booking',
-        departmentJa: '総務管財課',
-        departmentEn: 'General Affairs Division',
+        titleJa: 'ニセコ町 町民センター・公用車予約',
+        titleEn: 'Niseko Community Center & Fleet',
+        departmentJa: '総務・企画環境課',
+        departmentEn: 'General Affairs & Planning',
         theme: 'warm-town',
         branding: {
           logoUrl: '/app-icons/facilities.png',
           accentColor: '#6B4F3B',
-          taglineJa: '公民館と公用車のすっきり予約管理',
-          taglineEn: 'Calm booking for halls & town vehicles',
+          taglineJa: '町民センター・倉庫群・4WD公用車の予約管理',
+          taglineEn: 'Calm booking for Niseko halls & 4WD town vehicles',
         },
         primaryDisplayField: 'facility_name',
         districtField: 'district',
@@ -295,14 +324,16 @@ export function ensureSakuragawaTownSeeded() {
       },
       rows,
       blockedColumns: [],
-      importStats: { filename: 'sakuragawa-facilities.seeded', totalRows: rows.length },
+      importStats: { filename: 'niseko-facilities.seeded', totalRows: rows.length },
     });
-    approveAndPublishApp('sakuragawa-facilities', {
-      approverName: '佐藤 課長（総務防災課）',
-      ringiSummary: '桜川町 初期稼働アプリ（デモ用初期データ・責任者連絡先マスク有効）',
+    approveAndPublishApp('niseko-facilities', {
+      approverName: '渡辺 久美（総務・企画環境課・課長）',
+      ringiSummary: 'ニセコ町デモ環境 初期稼働アプリ（責任者連絡先マスク有効）',
     });
-    seeded.push('sakuragawa-facilities');
+    seeded.push('niseko-facilities');
   }
 
   return seeded;
 }
+
+export const ensureTownAppsSeeded = ensureSakuragawaTownSeeded;

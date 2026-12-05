@@ -337,6 +337,36 @@ export function getCustomAppLogoFile(slug) {
   return null;
 }
 
+export function getAppPhotoFile(slug, filename) {
+  if (!/^[a-z0-9_-]+\.(png|jpg|jpeg|webp)$/i.test(String(filename || ''))) return null;
+  const p = path.join(appDir(slug), 'photos', filename);
+  return fs.existsSync(p) ? p : null;
+}
+
+export function saveAppPhoto(slug, { dataUrl, pin = '', authenticatedUser = null } = {}) {
+  const spec = getAppSpec(slug);
+  if (!spec) return { status: 404, error: 'App not found' };
+  const meta = getAppMeta(slug);
+  if (meta.status !== 'live') return { status: 403, error: 'App awaiting Ringi approval' };
+  if (spec.security.requirePinForFullRoster && !authenticatedUser && !verifyClerkPin(slug, pin)) {
+    return { status: 401, error: 'Clerk PIN or staff login required to upload photos' };
+  }
+  const m = String(dataUrl || '').trim().match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i);
+  if (!m) return { status: 400, error: 'Only PNG, JPEG, or WebP images are supported' };
+  const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
+  const buf = Buffer.from(m[2], 'base64');
+  if (buf.length > 2 * 1024 * 1024) return { status: 400, error: 'Photo must be under 2MB' };
+
+  const photosDir = path.join(appDir(slug), 'photos');
+  fs.mkdirSync(photosDir, { recursive: true });
+  const filename = `ph_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}.${ext}`;
+  fs.writeFileSync(path.join(photosDir, filename), buf);
+  if (spec.security.enableAuditLog) {
+    appendAudit(slug, formatActorName(authenticatedUser, 'clerk-pin'), 'PHOTO_UPLOADED', `Saved local field photo ${filename}`);
+  }
+  return { status: 201, url: `/api/apps/${slug}/photos/${filename}`, filename };
+}
+
 export function updateAppBranding(slug, patch = {}, actorName = '担当職員') {
   const spec = getAppSpec(slug);
   if (!spec) throw new Error(`App not found: ${slug}`);
@@ -419,11 +449,19 @@ export function approveAndPublishApp(slug, { approverName = '佐藤 課長（防
   return getAppSummary(slug);
 }
 
+function formatActorName(authenticatedUser, fallback = 'clerk-pin') {
+  if (!authenticatedUser) return fallback;
+  if (authenticatedUser.departmentJa && authenticatedUser.titleJa) {
+    return `${authenticatedUser.nameJa}（${authenticatedUser.departmentJa}・${authenticatedUser.titleJa}）`;
+  }
+  return authenticatedUser.nameJa || authenticatedUser.email || fallback;
+}
+
 /**
- * Query records with strict Ringi staging gate, PIN hash verification,
+ * Query records with strict Ringi staging gate, unified Staff Session OR PIN hash verification,
  * and zero-oracle public search (public `?search=` searches ONLY `publicVisibility === 'public'` columns!).
  */
-export function queryRecords(slug, { role = 'public', pin = '', search = '', district = '', allowStagingProbe = false }) {
+export function queryRecords(slug, { role = 'public', pin = '', search = '', district = '', allowStagingProbe = false, authenticatedUser = null }) {
   const spec = getAppSpec(slug);
   if (!spec) return { status: 404, error: 'App not found' };
   const meta = getAppMeta(slug);
@@ -437,9 +475,9 @@ export function queryRecords(slug, { role = 'public', pin = '', search = '', dis
   }
 
   if (role === 'clerk' && spec.security.requirePinForFullRoster) {
-    if (!verifyClerkPin(slug, pin)) {
+    if (!authenticatedUser && !verifyClerkPin(slug, pin)) {
       appendAudit(slug, 'anonymous', 'AUTH_BLOCKED_401', 'Rejected unauthenticated/invalid PIN request to clerk roster');
-      return { status: 401, error: 'Clerk PIN required (職員PIN認証が必要です)' };
+      return { status: 401, error: 'Clerk PIN or staff login required (職員ログインまたは職員PIN認証が必要です)' };
     }
   }
 
@@ -474,7 +512,7 @@ export function queryRecords(slug, { role = 'public', pin = '', search = '', dis
     if (spec.security.enableAuditLog) {
       appendAudit(
         slug,
-        role === 'clerk' ? 'clerk-pin' : 'public-view',
+        role === 'clerk' ? formatActorName(authenticatedUser, 'clerk-pin') : 'public-view',
         role === 'clerk' ? 'READ_FULL_ROSTER' : 'READ_PUBLIC_SUMMARY',
         `Viewed ${rows.length} ${role} records${search ? ` (search="${search.slice(0, 30)}")` : ''}`
       );
@@ -502,13 +540,53 @@ export function queryRecords(slug, { role = 'public', pin = '', search = '', dis
   }
 }
 
-export function createRecord(slug, payload, { pin = '' } = {}) {
+function escapeCsvCell(val) {
+  let s = String(val ?? '');
+  // Neutralize spreadsheet formula injection (=, +, @, tab, CR) without touching normal Japanese text or phone numbers
+  if (/^[=+@\t\r]/.test(s)) s = `'${s}`;
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+/**
+ * Generate UTF-8 BOM CSV (`\uFEFF`) so Japanese Excel opens town records with zero mojibake.
+ */
+export function exportRecordsCsv(slug, { role = 'public', pin = '', authenticatedUser = null } = {}) {
+  const res = queryRecords(slug, { role, pin, authenticatedUser, allowStagingProbe: true });
+  if (res.status !== 200) return res;
+  const spec = res.spec;
+  const headers = ['ID', ...(spec.fields || []).map((f) => f.label), '更新日時'];
+  const lines = [headers.map(escapeCsvCell).join(',')];
+  for (const row of res.records || []) {
+    const cells = [
+      row.id,
+      ...(spec.fields || []).map((f) => row[f.slug] ?? ''),
+      row.updated_at || '',
+    ];
+    lines.push(cells.map(escapeCsvCell).join(','));
+  }
+  appendAudit(
+    slug,
+    formatActorName(authenticatedUser, role === 'clerk' ? 'clerk-pin' : 'public-view'),
+    'EXPORT_CSV',
+    `Exported ${res.records.length} ${role === 'clerk' ? 'full' : 'masked'} rows to Excel UTF-8 BOM CSV`
+  );
+  return {
+    status: 200,
+    filename: `${slug}.csv`,
+    csv: `\uFEFF${lines.join('\r\n')}\r\n`,
+  };
+}
+
+export function createRecord(slug, payload, { pin = '', authenticatedUser = null } = {}) {
   const spec = getAppSpec(slug);
   if (!spec) return { status: 404, error: 'App not found' };
   const meta = getAppMeta(slug);
   if (meta.status !== 'live') return { status: 403, error: 'App awaiting Ringi approval' };
-  if (spec.security.requirePinForFullRoster && !verifyClerkPin(slug, pin)) {
-    return { status: 401, error: 'Clerk PIN required to create records' };
+  if (spec.security.requirePinForFullRoster && !authenticatedUser && !verifyClerkPin(slug, pin)) {
+    return { status: 401, error: 'Clerk PIN or staff login required to create records' };
   }
 
   for (const [k, v] of Object.entries(payload || {})) {
@@ -525,7 +603,7 @@ export function createRecord(slug, payload, { pin = '' } = {}) {
     const info = db.prepare(`INSERT INTO records (${fieldSlugs.join(', ')}) VALUES (${placeholders})`).run(...vals);
 
     if (spec.security.enableAuditLog) {
-      appendAudit(slug, 'clerk-pin', 'CREATE_RECORD', `Created record #${info.lastInsertRowid}`);
+      appendAudit(slug, formatActorName(authenticatedUser, 'clerk-pin'), 'CREATE_RECORD', `Created record #${info.lastInsertRowid}`);
     }
     const created = db.prepare('SELECT * FROM records WHERE id = ?').get(info.lastInsertRowid);
     return { status: 201, record: created };
@@ -541,13 +619,13 @@ const EVAC_STATUS_RANK = {
   要緊急支援: 3, // Emergency ALWAYS wins in offline conflict resolution!
 };
 
-export function updateRecord(slug, id, payload, { pin = '', forceDowngrade = false } = {}) {
+export function updateRecord(slug, id, payload, { pin = '', forceDowngrade = false, authenticatedUser = null } = {}) {
   const spec = getAppSpec(slug);
   if (!spec) return { status: 404, error: 'App not found' };
   const meta = getAppMeta(slug);
   if (meta.status !== 'live') return { status: 403, error: 'App awaiting Ringi approval' };
-  if (spec.security.requirePinForFullRoster && !verifyClerkPin(slug, pin)) {
-    return { status: 401, error: 'Clerk PIN required to update records' };
+  if (spec.security.requirePinForFullRoster && !authenticatedUser && !verifyClerkPin(slug, pin)) {
+    return { status: 401, error: 'Clerk PIN or staff login required to update records' };
   }
 
   for (const [k, v] of Object.entries(payload || {})) {
@@ -587,7 +665,7 @@ export function updateRecord(slug, id, payload, { pin = '', forceDowngrade = fal
     if (spec.security.enableAuditLog) {
       appendAudit(
         slug,
-        'clerk-pin',
+        formatActorName(authenticatedUser, 'clerk-pin'),
         conflictProtected ? 'OFFLINE_CONFLICT_PROTECTED' : 'UPDATE_RECORD',
         conflictProtected
           ? `Protected record #${id}: blocked stale downgrade of evacuation_status from "${existing.evacuation_status}"`

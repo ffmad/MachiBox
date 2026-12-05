@@ -13,6 +13,7 @@ import {
   setRuntimeKeys,
   getActiveProviders,
   getLastUsedProvider,
+  getSovereigntyTelemetry,
   ideateAppFromPrompt,
   generateGuidedQuestions,
   compileCivicSpec,
@@ -25,14 +26,16 @@ import {
   getAppSummary,
   defaultBrandingForApp,
   getCustomAppLogoFile,
+  getAppPhotoFile,
+  saveAppPhoto,
   updateAppBranding,
   sanitizeSpecForClient,
   verifyClerkPin,
-  hashPin,
   provisionApp,
   updateAppSpec,
   approveAndPublishApp,
   queryRecords,
+  exportRecordsCsv,
   createRecord,
   updateRecord,
   getAuditLog,
@@ -47,6 +50,8 @@ import {
   getTownProfile,
   getTownDirectory,
   updateTownProfile,
+  applyTownPreset,
+  getLocalMachineTelemetry,
   addStaffMember,
   deactivateStaffMember,
   authenticateStaff,
@@ -54,14 +59,19 @@ import {
   getSessionUser,
   destroySession,
 } from './town-db.mjs';
+import { TOWN_PRESETS } from './town-presets.mjs';
 
 const PORT = Number(process.env.PORT || 3150);
 let runtimePublicUrl = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
 let forceReplayMode = false;
 
-// Separation of Duties: Manager Approver PIN (課長決裁PIN) is distinct from Field Clerk PIN (2026)!
-const MANAGER_PIN_HASH = hashPin(process.env.MANAGER_PIN || '8888');
+// Separation of Duties: data/town.sqlite is the sole source of truth for Manager auth!
 const MANAGER_NAME_BY_ROLE = process.env.MANAGER_NAME || '佐藤 課長（防災福祉課）';
+
+function cookieAttrs(req) {
+  const isHttps = String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https';
+  return `HttpOnly; SameSite=Lax; Path=/${isHttps ? '; Secure' : ''}`;
+}
 
 function parseCookies(req) {
   const raw = String(req.headers.cookie || '');
@@ -91,12 +101,7 @@ function resolveAuthorizedManager(req) {
   const pinHeader = req.headers['x-manager-pin'];
   if (pinHeader !== undefined && String(pinHeader) !== '') {
     const pin = String(pinHeader);
-    const dbMgr = verifyAnyManagerPin(pin);
-    if (dbMgr) return dbMgr;
-    if (hashPin(pin) === MANAGER_PIN_HASH) {
-      return { nameJa: '佐藤 健一', titleJa: '課長', departmentJa: '防災福祉課', role: 'manager' };
-    }
-    return null;
+    return verifyAnyManagerPin(pin);
   }
   const sessionUser = getRequestUser(req);
   if (sessionUser && sessionUser.role === 'manager') return sessionUser;
@@ -374,7 +379,10 @@ export function createServer(options = {}) {
           user,
           town: dir.town,
           departments: dir.departments,
-          staffDirectory: dir.staff,
+          presets: dir.presets || TOWN_PRESETS,
+          machine: getLocalMachineTelemetry(),
+          // Staff directory is only exposed to authenticated town hall sessions
+          staffDirectory: user ? dir.staff : [],
         });
       }
 
@@ -394,7 +402,7 @@ export function createServer(options = {}) {
         clearPinFailures(key);
         res.setHeader(
           'Set-Cookie',
-          `machibox_session=${encodeURIComponent(auth.token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${7 * 24 * 60 * 60}`
+          `machibox_session=${encodeURIComponent(auth.token)}; ${cookieAttrs(req)}; Max-Age=${7 * 24 * 60 * 60}`
         );
         return sendJson(res, 200, { ok: true, user: auth.user });
       }
@@ -402,12 +410,33 @@ export function createServer(options = {}) {
       if (method === 'POST' && pathname === '/api/auth/logout') {
         const cookies = parseCookies(req);
         if (cookies.machibox_session) destroySession(cookies.machibox_session);
-        res.setHeader('Set-Cookie', 'machibox_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0');
+        res.setHeader('Set-Cookie', `machibox_session=; ${cookieAttrs(req)}; Max-Age=0`);
         return sendJson(res, 200, { ok: true });
       }
 
       if (method === 'GET' && pathname === '/api/town') {
-        return sendJson(res, 200, getTownDirectory());
+        const user = getRequestUser(req);
+        const dir = getTownDirectory();
+        return sendJson(res, 200, {
+          town: dir.town,
+          departments: dir.departments,
+          staff: user ? dir.staff : [],
+          presets: dir.presets || TOWN_PRESETS,
+          machine: getLocalMachineTelemetry(),
+          authenticated: Boolean(user),
+        });
+      }
+
+      if (method === 'GET' && pathname === '/api/town/presets') {
+        return sendJson(res, 200, { presets: TOWN_PRESETS });
+      }
+
+      if (method === 'POST' && pathname === '/api/town/preset') {
+        const mgr = enforceManagerAuth(req, res);
+        if (!mgr) return;
+        const body = await readJsonBody(req);
+        const updated = applyTownPreset(body.slug);
+        return sendJson(res, 200, { ok: true, town: updated });
       }
 
       if (method === 'PATCH' && pathname === '/api/town') {
@@ -459,6 +488,8 @@ export function createServer(options = {}) {
             mode: forceReplayMode || providers.length === 0 ? 'replay' : 'live',
             forceReplay: forceReplayMode,
           },
+          sovereignty: getSovereigntyTelemetry(),
+          machine: getLocalMachineTelemetry(),
           gbrain: brainStatus,
           samples: Object.values(SAMPLES).map(({ file, ...s }) => ({ ...s, exists: fs.existsSync(file) })),
           apps: listApps(),
@@ -693,6 +724,7 @@ export function createServer(options = {}) {
         const idea = await ideateAppFromPrompt({
           problemText,
           brainHits: brainRes.results,
+          town: getTownProfile(),
           forceReplay: forceReplayMode,
         });
 
@@ -934,8 +966,7 @@ export function createServer(options = {}) {
       const brandingMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/branding$/);
       if (method === 'PATCH' && brandingMatch) {
         const slug = brandingMatch[1];
-        const sessionUser = getRequestUser(req);
-        const mgr = sessionUser ? sessionUser : enforceManagerAuth(req, res);
+        const mgr = enforceManagerAuth(req, res);
         if (!mgr) return;
         const body = await readJsonBody(req);
         const updated = updateAppBranding(slug, body, formatStaffDisplayName(mgr));
@@ -952,6 +983,23 @@ export function createServer(options = {}) {
         const relFallback = fallback.replace(/^\/+/, '');
         if (serveFile(res, path.join(publicDir, relFallback))) return;
         return sendJson(res, 404, { error: 'Logo not found' });
+      }
+
+      const photoUploadMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/photos$/);
+      if (method === 'POST' && photoUploadMatch) {
+        const slug = photoUploadMatch[1];
+        const sessionUser = getRequestUser(req);
+        const pin = req.headers['x-clerk-pin'] || '';
+        const body = await readJsonBody(req);
+        const saved = saveAppPhoto(slug, { dataUrl: body.dataUrl, pin, authenticatedUser: sessionUser });
+        return sendJson(res, saved.status, saved);
+      }
+
+      const photoGetMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/photos\/([a-z0-9_-]+\.(?:png|jpg|jpeg|webp))$/i);
+      if (method === 'GET' && photoGetMatch) {
+        const file = getAppPhotoFile(photoGetMatch[1], photoGetMatch[2]);
+        if (file && serveFile(res, file)) return;
+        return sendJson(res, 404, { error: 'Photo not found' });
       }
 
       const manifestMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/manifest\.webmanifest$/);
@@ -989,17 +1037,41 @@ export function createServer(options = {}) {
         return sendJson(res, 200, { ok: true, ...summary });
       }
 
+      const exportCsvMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/export\.csv$/);
+      if (method === 'GET' && exportCsvMatch) {
+        const slug = exportCsvMatch[1];
+        const sessionUser = getRequestUser(req);
+        const pin = req.headers['x-clerk-pin'] || '';
+        const isStaff = Boolean(sessionUser || (pin && verifyClerkPin(slug, pin)));
+        const csvRes = exportRecordsCsv(slug, {
+          role: isStaff ? 'clerk' : 'public',
+          pin,
+          authenticatedUser: sessionUser,
+        });
+        if (csvRes.status !== 200) return sendJson(res, csvRes.status, csvRes);
+        setSecurityHeaders(res, false);
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="${csvRes.filename}"`,
+          'Cache-Control': 'no-store',
+        });
+        res.end(csvRes.csv);
+        return;
+      }
+
       const exportMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/export$/);
       if (method === 'GET' && exportMatch) {
         const slug = exportMatch[1];
         const summary = getAppSummary(slug);
         const spec = sanitizeSpecForClient(getAppSpec(slug));
         if (!summary || !spec) return sendJson(res, 404, { error: 'App not found' });
+        const sessionUser = getRequestUser(req);
         const pin = req.headers['x-clerk-pin'] || '';
-        const isClerk = Boolean(pin && verifyClerkPin(slug, pin));
+        const isClerk = Boolean(sessionUser || (pin && verifyClerkPin(slug, pin)));
         const dataRes = queryRecords(slug, {
           role: isClerk ? 'clerk' : 'public',
           pin,
+          authenticatedUser: sessionUser,
           allowStagingProbe: true,
         });
         const auditLog = getAuditLog(slug, 200);
@@ -1007,7 +1079,7 @@ export function createServer(options = {}) {
         return sendJson(res, 200, {
           exportedAt: new Date().toISOString(),
           exportScope: isClerk ? 'full_clerk_records' : 'public_masked_records',
-          sovereigntyNote: `100% local SQLite + civic-spec.json — zero vendor lock-in. Copy data/apps/${slug}/prod.sqlite & audit.sqlite to encrypted USB or a second municipal box for offsite backups.`,
+          sovereigntyNote: `100% local SQLite + civic-spec.json — zero vendor lock-in. Copy data/apps/${slug}/prod.sqlite & audit.sqlite to encrypted USB or a second municipal computer for offsite backups.`,
           summary,
           spec,
           records: dataRes.records || [],
@@ -1015,7 +1087,7 @@ export function createServer(options = {}) {
         });
       }
 
-      // === Generated App Runtime Data Endpoints (Public Masked vs Clerk PIN — NO ?pin= query param!) ===
+      // === Generated App Runtime Data Endpoints (Public Masked vs Unified Staff Session / Clerk PIN) ===
       const publicRecordsMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/public\/records$/);
       if (method === 'GET' && publicRecordsMatch) {
         const slug = publicRecordsMatch[1];
@@ -1025,6 +1097,7 @@ export function createServer(options = {}) {
           district: url.searchParams.get('district') || '',
           allowStagingProbe: isInternalProbe(req),
         });
+        if (result.status === 200) result.town = getTownProfile();
         return sendJson(res, result.status, result);
       }
 
@@ -1037,14 +1110,20 @@ export function createServer(options = {}) {
           res.setHeader('Retry-After', String(rl.retryAfterSec));
           return sendJson(res, 429, { error: `Too many failed PIN attempts. Locked out for ${rl.retryAfterSec}s.` });
         }
+        const sessionUser = isInternalProbe(req) ? null : getRequestUser(req);
         const pin = req.headers['x-clerk-pin'] || '';
         const result = queryRecords(slug, {
           role: 'clerk',
           pin,
+          authenticatedUser: sessionUser,
           search: url.searchParams.get('search') || '',
           district: url.searchParams.get('district') || '',
           allowStagingProbe: isInternalProbe(req),
         });
+        if (result.status === 200) {
+          result.town = getTownProfile();
+          if (sessionUser) result.authenticatedUser = sessionUser;
+        }
         if (result.status === 401) recordPinFailure(clientKey);
         else if (result.status === 200) clearPinFailures(clientKey);
         return sendJson(res, result.status, result);
@@ -1060,8 +1139,9 @@ export function createServer(options = {}) {
           return sendJson(res, 429, { error: `Too many failed PIN attempts. Locked out for ${rl.retryAfterSec}s.` });
         }
         const body = await readJsonBody(req);
+        const sessionUser = getRequestUser(req);
         const pin = req.headers['x-clerk-pin'] || '';
-        const result = createRecord(slug, body, { pin });
+        const result = createRecord(slug, body, { pin, authenticatedUser: sessionUser });
         if (result.status === 401) recordPinFailure(clientKey);
         else if (result.status === 201) clearPinFailures(clientKey);
         return sendJson(res, result.status, result);
@@ -1078,8 +1158,9 @@ export function createServer(options = {}) {
         }
         const id = updateRecMatch[2];
         const body = await readJsonBody(req);
+        const sessionUser = getRequestUser(req);
         const pin = req.headers['x-clerk-pin'] || '';
-        const result = updateRecord(slug, id, body, { pin });
+        const result = updateRecord(slug, id, body, { pin, authenticatedUser: sessionUser });
         if (result.status === 401) recordPinFailure(clientKey);
         else if (result.status === 200) clearPinFailures(clientKey);
         return sendJson(res, result.status, result);
@@ -1200,7 +1281,7 @@ export function createServer(options = {}) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const seeded = ensureSakuragawaTownSeeded();
   if (seeded.length > 0) {
-    console.log(`[MachiBox] Seeded Sakuragawa Town (桜川町) SQLite apps: ${seeded.join(', ')}`);
+    console.log(`[MachiBox] Seeded Niseko Town (ニセコ町) SQLite apps: ${seeded.join(', ')}`);
   }
   const server = createServer();
   server.listen(PORT, '0.0.0.0', () => {

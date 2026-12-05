@@ -1,7 +1,7 @@
 # MachiBox (まちボックス)
 
-**A Calm Software Studio in a Box for Japanese Town Halls (`桜川町` / Sakuragawa Town).**  
-Start from a plain sentence (*"I need something to water my city's plants"*), one of 6 GBrain-backed town proposals, or a messy *Kami-Excel* (`神Excel`) spreadsheet — and watch **Machibako** work alongside you to build a security-verified, spec-driven **Vue 3 PWA + local SQLite** running on a **\$599 Mac Mini** inside City Hall, complete with **garrytan/gbrain (PGLite + pgvector)**, **6 live HTTP & disk security probes**, a Japanese **Ringi (`稟議書`) Hanko `承認`** deploy gate, and **shadow SQLite Day-2 updates with 1-click non-destructive undo**.
+**A Calm Software Studio in a Box for Japanese Town Halls — Demo Sandbox pre-configured for `ニセコ町` (Niseko Town, Hokkaido · JIS `01395-1`, Pop. 5,061) with 1-click presets for Obuse & Kamiyama.**  
+Start from a plain sentence (*"I need something to water my city's plants"*), one of 6 GBrain-backed town proposals, or a messy *Kami-Excel* (`神Excel`) spreadsheet — and watch **Machibako** work alongside you to build a security-verified, spec-driven **Vue 3 PWA + local SQLite** running locally on a **town hall computer (Mac, Windows, or Linux)** inside City Hall, complete with **garrytan/gbrain (PGLite + pgvector)**, **6 live HTTP & disk security probes**, a Japanese **Ringi (`稟議書`) Hanko `承認`** deploy gate, **UTF-8 BOM Excel CSV export**, **inline field record editing**, and **shadow SQLite Day-2 updates with 1-click non-destructive undo**.
 
 > **Synthetic Data Notice:** All bundled sample spreadsheets (`sample-data/hinan-yoshien-meibo-kami-excel.xlsx`, `sample-data/road-repair-kami-excel.xlsx`) contain **100% synthetic resident records, phone numbers, addresses, and check-digit-valid synthetic My Numbers** for demonstration and testing only. Zero real citizen data is included.
 
@@ -14,16 +14,30 @@ Start from a plain sentence (*"I need something to water my city's plants"*), on
 ```bash
 npm install
 npm run build
-npm run verify      # Runs all 10 hardened E2E verification gates (~4s)
-npm run start       # Seeds Sakuragawa Town (3 live SQLite apps) & launches http://localhost:3150
+npm run verify      # Runs all 11 hardened E2E verification gates (~4s)
+npm run start       # Seeds Niseko Town Demo Sandbox (3 live SQLite apps + town.sqlite) & launches http://localhost:3150
 ```
 
 Open **`http://localhost:3150`** in your browser:
-* **`はじめる` (Let's Start):** Type any plain-language town request (*"I need something to water my city's plants"*), pick one of 6 GBrain-backed town proposals, or attach an optional Excel/CSV.
-* **`あなたのアプリ` (Your Apps):** Explore **Sakuragawa Town (`桜川町`)**, pre-seeded with 3 live local SQLite apps (`hinan-meibo`, `road-repair`, `sakuragawa-facilities`), live QR codes, phone preview, and plain-language Day-2 updates.
-* **`技術仕様` / `自治体ナレッジ（GBrain）`:** Tucked discreetly in the footer & gear icon so judges can inspect `civic-spec.json`, redacted live probe commands, and the 17-page PGLite GBrain graph without cluttering the clerk UI.
+* **`はじめる` (Let's Start):** Type any plain-language town request (*"I need something to water my city's plants"*), pick one of 6 GBrain-backed town proposals, or attach an optional Excel/CSV, then customize its **App Logo & Design Pass** before running the 6-point safety check and Ringi `承認` approval.
+* **`あなたのアプリ` (Your Apps):** Explore **Niseko Town (`ニセコ町` Demo Sandbox)**, pre-seeded with 3 live local SQLite apps (`hinan-meibo`, `road-repair` with real field photos & 1-tap Google Maps links, `niseko-facilities`), sticky live phone preview, QR codes + 1-click URL copy, **UTF-8 BOM `Excel用CSV`** & JSON sovereign backups, per-app logo/accent customization, and plain-language Day-2 updates.
+* **`町の情報` (Town & Staff):** Real municipality profile (`全国地方公共団体コード 01395-1`, Town Hall photos, offline OpenStreetMap area map + Google Maps link, live local computer & SQLite telemetry, 1-click presets for `ニセコ町` / `小布施町` / `神山町`, 4 divisions, and 6 staff accounts protected behind sign-in).
+* **`技術仕様` / `自治体ナレッジ（GBrain）`:** Tucked discreetly in the footer & gear icon so judges can inspect `civic-spec.json`, redacted live probe commands, and the 18-page PGLite GBrain graph without cluttering the clerk UI.
 
-*(Demo PINs for local testing: Field Clerk PIN = `2026`, Manager Ringi Approval PIN = `8888` — strict separation of duties; both are SHA-256 hashed on disk and never exposed in public API responses or the public PWA UI.)*
+### Demo Accounts (`data/town.sqlite`, local Niseko Town Demo Sandbox seed)
+
+All accounts use distinct per-staff SHA-256 PINs stored locally in `data/town.sqlite` (zero credentials printed in the UI or exposed in unauthenticated APIs). Signed-in staff cookies also automatically unlock `/a/:slug` apps and attribute every record edit in `audit.sqlite` to the real employee name.
+
+| Name | Email | Division | Role | Demo PIN |
+|---|---|---|---|---|
+| **佐藤 健一** (Kenichi Sato) | `sato@niseko.machibox.jp` | 防災・町民生活課 | **Manager (`課長`)** — Ringi approval, branding, staff CRUD | `8888` |
+| **渡辺 久美** (Kumi Watanabe) | `watanabe@niseko.machibox.jp` | 総務・企画環境課 | **Manager (`課長`)** — Ringi approval, branding, staff CRUD | `8420` |
+| **高橋 美穂** (Miho Takahashi) | `takahashi@niseko.machibox.jp` | 防災・町民生活課 | **Clerk (`係長`)** — Build & update field records | `2026` |
+| **鈴木 大輔** (Daisuke Suzuki) | `suzuki@niseko.machibox.jp` | 建設・除雪管理課 | **Clerk (`主査`)** — Build & update field records | `2031` |
+| **青木 良子** (Ryoko Aoki) | `aoki@niseko.machibox.jp` | 商工観光・公園緑化課 | **Clerk (`担当`)** — Build & update field records | `2045` |
+| **山本 誠** (Makoto Yamamoto) | `yamamoto@niseko.machibox.jp` | 総務・企画環境課 | **Clerk (`担当`)** — Build & update field records | `2059` |
+
+*(Standalone field phones without a Studio cookie can still unlock individual apps via the app's Field Clerk PIN `2026`.)*
 
 * **Zero-Key Replay Mode (Default when `.env` has no keys):** Every pipeline step—Kami-Excel parsing, local My Number check-digit refusal, isolated SQLite provisioning, 6 real HTTP & disk security probes (`RED → fix → 6/6 GREEN`), Ringi `承認` stamp deploy, standalone per-app PWA + QR code, `VACUUM INTO` shadow DB migration, and 1-click rollback—runs **100% locally** with clearly labeled Replay Mode for LLM calls.
 * **Live LLM Mode:** Copy `.env.example` to `.env` and add **any one** key (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY`), or paste a runtime key in the UI **Keys/QR** settings modal.
@@ -53,7 +67,7 @@ Open **`http://localhost:3150`** in your browser:
 | **Ringi / Kairan (`稟議書`) Deploy Gate** | **100% Real** | Staging apps refuse normal traffic (`HTTP 403`) until `POST /api/factory/approve/:slug` verifies the separate **Manager PIN (`X-Manager-Pin`)** + `6/6` probes GREEN, writes `ringi.json` + snapshot, stamps animated `承認` in the 3-slot Kairan grid, and flips `status: live`. |
 | **Day-2 Shadow Migration, Conflict-Safe Offline Sync & Rollback** | **100% Real** | Clones `prod.sqlite` via `VACUUM INTO shadow.sqlite`, verifies `0 rows lost` **and** PII masking of newly added columns, requires Manager PIN to apply, blocks stale offline replays from downgrading `避難完了`/`要緊急支援`, and performs **non-destructive 1-click Rollback** (reverts schema while keeping 100% of field rescue updates + separate append-only `audit.sqlite`). |
 | **`garrytan/gbrain` + PGLite Municipal Brain** | **100% Real** | 17 tracked Markdown files (`12 use-cases/`, `4 regulations/`, `index.md`) indexed into embedded PGLite (`17 pages`, `145 chunks`, `66 [[wikilinks]]`, `99 tags`). Only municipal playbooks + anonymized schema headers are ever embedded—**zero resident rows**—and keyless local fallback works out of the box. |
-| **Sovereign Export & Offsite Backups** | **Real JSON + Local SQLite** | `GET /api/apps/:slug/export` exports `summary`, `spec` (PIN-free), `auditLog`, and `records` (masked publicly, or full with `X-Clerk-Pin`). Local snapshots live in `data/apps/<slug>/history/vN/snapshot.sqlite`; for real town halls, copy `data/apps/<slug>/` to encrypted USB or a second box. |
+| **Sovereign Export & Offsite Backups** | **Real CSV + JSON + Local SQLite** | `GET /api/apps/:slug/export.csv` exports **UTF-8 BOM (`\uFEFF`) Excel-ready CSV** with formula-injection neutralization (zero mojibake in Japanese Excel). `GET /api/apps/:slug/export` exports full JSON (`summary`, `spec`, `auditLog`, `records`). Local snapshots live in `data/apps/<slug>/history/vN/snapshot.sqlite`. |
 
 > **Prototype Security Boundary Note:** In this hackathon prototype, the offline PWA roster cache sits unencrypted in device `localStorage` behind a local PIN gate, and server-side PINs use SHA-256. Production deployment upgrades offline storage to WebCrypto AES-GCM encryption keyed from the user PIN (plus remote wipe) and uses `scrypt` / Argon2id for PIN KDF. Internal staging probe elevation uses a per-boot 24-byte random in-memory token so even Tailscale-proxied loopback callers cannot spoof probe headers.
 

@@ -7,10 +7,18 @@ const props = defineProps({
 
 const lang = ref('ja');
 const role = ref('public'); // 'public' | 'clerk'
+const sessionUser = ref(null); // Auto-authenticated via Studio HttpOnly cookie!
+const townInfo = ref({
+  nameJa: 'ニセコ町',
+  nameEn: 'Niseko Town',
+  prefectureJa: '北海道',
+  prefectureEn: 'Hokkaido',
+});
 const clerkPin = ref('');
 const pinError = ref('');
 const pinVerified = ref(false);
 const showPinModal = ref(false);
+const isStaffUnlocked = computed(() => role.value === 'clerk' && (pinVerified.value || Boolean(sessionUser.value)));
 
 const spec = ref(null);
 const records = ref([]);
@@ -26,6 +34,10 @@ const search = ref('');
 const selectedDistrict = ref('');
 const selectedStatusFilter = ref('');
 const showAddModal = ref(false);
+const showEditModal = ref(false);
+const editingRecordId = ref(null);
+const editForm = ref({});
+const editError = ref('');
 const showInstallModal = ref(false);
 const deferredInstallPrompt = ref(null);
 const newRecord = ref({});
@@ -74,6 +86,81 @@ const statusField = computed(() =>
   spec.value?.fields?.find((f) => f.slug === 'evacuation_status' || f.slug === 'status')
 );
 
+const photoField = computed(() =>
+  spec.value?.fields?.find((f) => f.type === 'photo' || f.slug === 'photo_url')
+);
+
+function isPhotoField(f) {
+  return f?.type === 'photo' || f?.slug === 'photo_url';
+}
+
+function isSafePhotoUrl(val) {
+  const s = String(val || '').trim();
+  return /^\/(town|api\/apps\/[a-z0-9-]+\/photos\/)[a-zA-Z0-9._/-]+$/.test(s);
+}
+
+/**
+ * Build a privacy-safe external Google Maps search link for any record card.
+ * In public mode, ONLY uses fields with publicVisibility === 'public' (never personal names or private street numbers!).
+ */
+function recordMapUrl(rec) {
+  if (!rec || !spec.value) return '';
+  const townPrefix = `${townInfo.value.prefectureJa || ''}${townInfo.value.nameJa || ''}`.trim();
+  const fields = spec.value.fields || [];
+  const locCandidates = [];
+
+  for (const f of fields) {
+    if (isPhotoField(f) || f.slug === statusField.value?.slug) continue;
+    if (role.value === 'public' && f.publicVisibility !== 'public') continue;
+    const val = String(rec[f.slug] || '').trim();
+    if (!val || val === '🔒 職員専用' || val.includes('***')) continue;
+    if (/location|spot|site|facility|place|address|場所|地点|施設|公園|住所/i.test(`${f.slug} ${f.label}`)) {
+      locCandidates.push(val);
+    }
+  }
+  if (locCandidates.length === 0 && spec.value.districtField) {
+    const dist = String(rec[spec.value.districtField] || '').trim();
+    if (dist) locCandidates.push(dist.replace(/（.*）/, ''));
+  }
+  if (locCandidates.length === 0) return '';
+  const query = `${townPrefix} ${locCandidates[0]}`.trim();
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+}
+
+const uploadingPhoto = ref(false);
+async function handleFieldPhotoUpload(ev, targetForm, fieldSlug) {
+  const file = ev.target?.files?.[0];
+  if (!file) return;
+  if (file.size > 2 * 1024 * 1024) {
+    showToast(lang.value === 'ja' ? '写真は2MB以下にしてください' : 'Photo must be under 2MB');
+    return;
+  }
+  uploadingPhoto.value = true;
+  try {
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+    const res = await fetch(`/api/apps/${props.slug}/photos`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: staffAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ dataUrl }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Photo upload failed');
+    targetForm[fieldSlug] = data.url;
+    showToast(lang.value === 'ja' ? '現場写真を保存しました' : 'Field photo attached');
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    uploadingPhoto.value = false;
+    if (ev.target) ev.target.value = '';
+  }
+}
+
 const isSensitiveRoster = computed(() =>
   (spec.value?.fields || []).some((f) => f.pii === 'sensitive_health' || f.publicVisibility === 'clerk_only')
 );
@@ -117,10 +204,15 @@ const whisperNote = computed(() => {
         ? `Offline mode: ${offlineQueue.value.length} update(s) queued to sync when back online.`
         : 'Working offline from local device cache.';
   }
-  if (role.value === 'clerk' && pinVerified.value) {
+  if (isStaffUnlocked.value) {
+    if (sessionUser.value) {
+      return lang.value === 'ja'
+        ? `${sessionUser.value.nameJa}さん（${sessionUser.value.departmentJa || '役場'}）としてログイン中ですばこ。記録の更新や編集ができます。`
+        : `Signed in as ${sessionUser.value.nameEn}. Tap status buttons or Edit to update records.`;
+    }
     return lang.value === 'ja'
-      ? '職員モードですばこ。下のボタンから1タップで状況を更新できます。'
-      : 'Staff mode active. Tap any status button below to save updates.';
+      ? '職員モードですばこ。下のボタンから1タップで状況更新や編集ができます。'
+      : 'Staff mode active. Tap status buttons or Edit to save updates.';
   }
   return lang.value === 'ja'
     ? '個人情報を伏せ字で保護しています。連絡先の確認や更新は「職員」から開いてくださいねばこ。'
@@ -149,12 +241,18 @@ async function hashPinLocal(pin) {
   return (h >>> 0).toString(16);
 }
 
+function staffAuthHeaders(extra = {}) {
+  const h = { ...extra };
+  if (clerkPin.value) h['X-Clerk-Pin'] = clerkPin.value;
+  return h;
+}
+
 async function persistCache() {
   try {
-    const pinHash = role.value === 'clerk' && pinVerified.value ? await hashPinLocal(clerkPin.value) : null;
+    const pinHash = role.value === 'clerk' && pinVerified.value && clerkPin.value ? await hashPinLocal(clerkPin.value) : null;
     localStorage.setItem(
       CACHE_KEY.value,
-      JSON.stringify({ spec: spec.value, records: records.value, pinHash, cachedAt: new Date().toISOString() })
+      JSON.stringify({ spec: spec.value, records: records.value, pinHash, sessionAuth: Boolean(sessionUser.value), cachedAt: new Date().toISOString() })
     );
   } catch {}
 }
@@ -178,7 +276,7 @@ async function fetchRecords() {
       return;
     }
     const cached = JSON.parse(cachedRaw);
-    if (role.value === 'clerk') {
+    if (role.value === 'clerk' && !sessionUser.value) {
       const candidateHash = await hashPinLocal(clerkPin.value);
       if (!cached.pinHash || candidateHash !== cached.pinHash) {
         pinVerified.value = false;
@@ -204,13 +302,15 @@ async function fetchRecords() {
       : `/api/apps/${props.slug}/public/records`;
 
   try {
-    const headers = {};
-    if (role.value === 'clerk') headers['X-Clerk-Pin'] = clerkPin.value;
-    const res = await fetch(endpoint, { headers });
+    const res = await fetch(endpoint, {
+      credentials: 'same-origin',
+      headers: role.value === 'clerk' ? staffAuthHeaders() : {},
+    });
     const data = await res.json();
 
     if (res.status === 401 || res.status === 429) {
       pinVerified.value = false;
+      sessionUser.value = null;
       pinError.value =
         res.status === 429
           ? (lang.value === 'ja' ? '入力ミスの回数上限に達しました。少し待ってから再度お試しください。' : data.error)
@@ -223,6 +323,8 @@ async function fetchRecords() {
 
     spec.value = data.spec;
     records.value = data.records || [];
+    if (data.town) townInfo.value = data.town;
+    if (data.authenticatedUser) sessionUser.value = data.authenticatedUser;
     if (role.value === 'clerk') {
       pinVerified.value = true;
       showPinModal.value = false;
@@ -233,7 +335,7 @@ async function fetchRecords() {
     const cachedRaw = localStorage.getItem(CACHE_KEY.value);
     if (cachedRaw) {
       const cached = JSON.parse(cachedRaw);
-      if (role.value === 'clerk') {
+      if (role.value === 'clerk' && !sessionUser.value) {
         const candidateHash = await hashPinLocal(clerkPin.value);
         if (!cached.pinHash || candidateHash !== cached.pinHash) {
           pinVerified.value = false;
@@ -257,13 +359,14 @@ async function fetchRecords() {
 }
 
 async function flushOfflineQueue() {
-  if (effectivelyOffline.value || offlineQueue.value.length === 0 || !pinVerified.value) return;
+  if (effectivelyOffline.value || offlineQueue.value.length === 0 || !isStaffUnlocked.value) return;
   const remaining = [];
   for (const item of offlineQueue.value) {
     try {
       const res = await fetch(`/api/apps/${props.slug}/records/${item.id}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', 'X-Clerk-Pin': clerkPin.value },
+        credentials: 'same-origin',
+        headers: staffAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(item.patch),
       });
       if (!res.ok) remaining.push(item);
@@ -288,13 +391,22 @@ async function toggleOfflineSim() {
 
 function switchToPublic() {
   role.value = 'public';
-  pinVerified.value = false;
-  clerkPin.value = '';
   fetchRecords();
 }
 
+async function logoutStaff() {
+  if (sessionUser.value && window.self === window.top) {
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+    sessionUser.value = null;
+  }
+  role.value = 'public';
+  pinVerified.value = false;
+  clerkPin.value = '';
+  await fetchRecords();
+}
+
 function openClerkLogin() {
-  if (pinVerified.value) {
+  if (pinVerified.value || sessionUser.value) {
     role.value = 'clerk';
     fetchRecords();
   } else {
@@ -309,7 +421,7 @@ async function submitPin() {
 }
 
 async function applyFieldPatch(record, patch) {
-  if (role.value !== 'clerk' || !pinVerified.value) return;
+  if (!isStaffUnlocked.value) return;
   if (effectivelyOffline.value) {
     const idx = records.value.findIndex((r) => r.id === record.id);
     if (idx !== -1) records.value[idx] = { ...records.value[idx], ...patch };
@@ -323,7 +435,8 @@ async function applyFieldPatch(record, patch) {
   try {
     const res = await fetch(`/api/apps/${props.slug}/records/${record.id}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', 'X-Clerk-Pin': clerkPin.value },
+      credentials: 'same-origin',
+      headers: staffAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(patch),
     });
     const data = await res.json();
@@ -356,6 +469,65 @@ function updateCustomField(record, fieldSlug, value) {
   return applyFieldPatch(record, { [fieldSlug]: value });
 }
 
+function openEditRecord(rec) {
+  editError.value = '';
+  editingRecordId.value = rec.id;
+  const draft = {};
+  for (const f of spec.value?.fields || []) {
+    draft[f.slug] = rec[f.slug] ?? '';
+  }
+  editForm.value = draft;
+  showEditModal.value = true;
+}
+
+async function saveEditedRecord() {
+  if (!editingRecordId.value) return;
+  editError.value = '';
+  updatingId.value = editingRecordId.value;
+  try {
+    const res = await fetch(`/api/apps/${props.slug}/records/${editingRecordId.value}`, {
+      method: 'PATCH',
+      credentials: 'same-origin',
+      headers: staffAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(editForm.value),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to update');
+    const idx = records.value.findIndex((r) => r.id === editingRecordId.value);
+    if (idx !== -1) records.value[idx] = data.record;
+    showEditModal.value = false;
+    await persistCache();
+    showToast(lang.value === 'ja' ? '記録を更新しました' : 'Record updated');
+  } catch (err) {
+    editError.value = err.message;
+  } finally {
+    updatingId.value = null;
+  }
+}
+
+async function downloadCsv() {
+  try {
+    const res = await fetch(`/api/apps/${props.slug}/export.csv`, {
+      credentials: 'same-origin',
+      headers: staffAuthHeaders(),
+    });
+    if (!res.ok) throw new Error('CSV export failed');
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${props.slug}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    showToast(lang.value === 'ja' ? 'Excel用CSVを保存しました' : 'Downloaded Excel CSV');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+function printPage() {
+  window.print();
+}
+
 function openAddRecord() {
   saveError.value = '';
   const blank = {};
@@ -371,7 +543,8 @@ async function createNewRecord() {
   try {
     const res = await fetch(`/api/apps/${props.slug}/records`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Clerk-Pin': clerkPin.value },
+      credentials: 'same-origin',
+      headers: staffAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(newRecord.value),
     });
     const data = await res.json();
@@ -425,7 +598,7 @@ async function triggerInstall() {
   showInstallModal.value = true;
 }
 
-onMounted(() => {
+onMounted(async () => {
   const link = document.getElementById('pwa-manifest-link');
   if (link) link.setAttribute('href', `/api/apps/${props.slug}/manifest.webmanifest`);
   try {
@@ -436,7 +609,23 @@ onMounted(() => {
   window.addEventListener('online', onOnline);
   window.addEventListener('offline', onOffline);
   window.addEventListener('beforeinstallprompt', onBeforeInstallPrompt);
-  fetchRecords();
+
+  // Unified local cookie session check: signed-in town staff unlock Staff mode automatically!
+  if (!effectivelyOffline.value) {
+    try {
+      const meRes = await fetch('/api/auth/me', { credentials: 'same-origin' });
+      if (meRes.ok) {
+        const me = await meRes.json();
+        if (me.town) townInfo.value = me.town;
+        if (me.user) {
+          sessionUser.value = me.user;
+          role.value = 'clerk';
+          pinVerified.value = true;
+        }
+      }
+    } catch {}
+  }
+  await fetchRecords();
 });
 
 onUnmounted(() => {
@@ -457,17 +646,17 @@ onUnmounted(() => {
           </a>
           <div class="header-titles">
             <div class="pwa-kicker">
-              <a href="/" class="back-link">{{ lang === 'ja' ? '桜川町' : 'Sakuragawa' }}</a>
+              <a href="/" class="back-link">{{ lang === 'ja' ? townInfo.nameJa : townInfo.nameEn }}</a>
               <span class="sep">/</span>
               <span>{{ lang === 'ja' ? (spec?.departmentJa || '役場') : (spec?.departmentEn || 'Town Hall') }}</span>
             </div>
             <h1 class="pwa-title">
-              {{ lang === 'ja' ? (spec?.titleJa || slug) : (spec?.titleEn || slug) }}
+              {{ spec ? (lang === 'ja' ? spec.titleJa : spec.titleEn) : (lang === 'ja' ? '読み込み中…' : 'Loading…') }}
             </h1>
           </div>
         </div>
 
-        <div class="pwa-actions">
+        <div class="pwa-actions no-print">
           <div class="role-toggle" role="tablist">
             <button
               type="button"
@@ -482,17 +671,17 @@ onUnmounted(() => {
             <button
               type="button"
               class="role-pill"
-              :class="{ active: role === 'clerk' && pinVerified }"
+              :class="{ active: isStaffUnlocked }"
               @click="openClerkLogin"
             >
               {{ lang === 'ja' ? '職員' : 'Staff' }}
             </button>
           </div>
           <button
-            v-if="role === 'clerk' && pinVerified"
+            v-if="isStaffUnlocked"
             type="button"
             class="lang-btn logout-pill"
-            @click="switchToPublic"
+            @click="logoutStaff"
           >
             {{ lang === 'ja' ? 'ログアウト' : 'Log out' }}
           </button>
@@ -515,25 +704,28 @@ onUnmounted(() => {
       </div>
 
       <!-- Quiet compact Machibako whisper bar -->
-      <div class="whisper-bar">
+      <div class="whisper-bar no-print">
         <img
           :src="effectivelyOffline ? '/mascots/machibako-working.png' : '/mascots/machibako-happy.png'"
           alt="Machibako"
           class="whisper-avatar"
         />
         <p class="whisper-text">{{ whisperNote }}</p>
-        <span class="quiet-pill tabular">{{ records.length }}{{ lang === 'ja' ? '件' : ' items' }}</span>
+        <span v-if="!loading || spec" class="quiet-pill tabular">{{ records.length }}{{ lang === 'ja' ? '件' : ' items' }}</span>
       </div>
 
-      <!-- Search + Add -->
-      <div class="toolbar">
+      <!-- Search + Add + Excel CSV -->
+      <div class="toolbar no-print">
         <input
           v-model="search"
           type="search"
           class="field-input search-input"
           :placeholder="lang === 'ja' ? 'キーワードで絞り込み…' : 'Filter records…'"
         />
-        <button v-if="role === 'clerk' && pinVerified" type="button" class="btn btn-primary btn-sm" @click="openAddRecord">
+        <button v-if="isStaffUnlocked" type="button" class="btn btn-secondary btn-sm csv-btn" @click="downloadCsv">
+          {{ lang === 'ja' ? 'CSV' : 'CSV' }}
+        </button>
+        <button v-if="isStaffUnlocked" type="button" class="btn btn-primary btn-sm" @click="openAddRecord">
           + {{ lang === 'ja' ? '追加' : 'Add' }}
         </button>
       </div>
@@ -597,21 +789,51 @@ onUnmounted(() => {
                 {{ rec[spec.districtField] }}
               </div>
             </div>
-            <span v-if="statusField" class="quiet-pill" :class="statusTone(rec[statusField.slug])">
-              {{ rec[statusField.slug] || statusField.options?.[0] || '—' }}
-            </span>
+            <div class="record-top-right">
+              <a
+                v-if="recordMapUrl(rec)"
+                :href="recordMapUrl(rec)"
+                target="_blank"
+                rel="noopener"
+                class="card-map-btn no-print"
+                :title="lang === 'ja' ? 'Googleマップで場所を開く' : 'Open location in Google Maps'"
+              >
+                {{ lang === 'ja' ? '地図' : 'Map' }} ↗
+              </a>
+              <span v-if="statusField" class="quiet-pill" :class="statusTone(rec[statusField.slug])">
+                {{ rec[statusField.slug] || statusField.options?.[0] || '—' }}
+              </span>
+              <button
+                v-if="isStaffUnlocked"
+                type="button"
+                class="card-edit-btn no-print"
+                @click="openEditRecord(rec)"
+              >
+                {{ lang === 'ja' ? '編集' : 'Edit' }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Local Field Photo (bundled or camera-uploaded, Zero-Egress CSP safe) -->
+          <div v-if="photoField && isSafePhotoUrl(rec[photoField.slug])" class="record-photo-wrap">
+            <img
+              :src="rec[photoField.slug]"
+              :alt="rec[spec?.primaryDisplayField || 'location'] || 'Field photo'"
+              class="record-photo"
+              loading="lazy"
+            />
           </div>
 
           <dl class="field-list">
             <template v-for="f in (spec?.fields || [])" :key="f.slug">
               <div
-                v-if="f.slug !== spec?.primaryDisplayField && f.slug !== spec?.districtField && f.slug !== statusField?.slug"
+                v-if="f.slug !== spec?.primaryDisplayField && f.slug !== spec?.districtField && f.slug !== statusField?.slug && !isPhotoField(f)"
                 class="field-row"
               >
                 <dt>{{ f.label }}</dt>
                 <dd>
                   <select
-                    v-if="role === 'clerk' && pinVerified && f.type === 'select' && f.options?.length"
+                    v-if="isStaffUnlocked && f.type === 'select' && f.options?.length"
                     :value="rec[f.slug]"
                     class="inline-select"
                     :disabled="updatingId === rec.id"
@@ -621,7 +843,7 @@ onUnmounted(() => {
                     <option v-for="opt in f.options" :key="opt" :value="opt">{{ opt }}</option>
                   </select>
                   <a
-                    v-else-if="role === 'clerk' && pinVerified && isPhoneField(f) && rec[f.slug]"
+                    v-else-if="isStaffUnlocked && isPhoneField(f) && rec[f.slug]"
                     :href="`tel:${rec[f.slug]}`"
                     class="phone-link tabular"
                   >
@@ -636,7 +858,7 @@ onUnmounted(() => {
           </dl>
 
           <!-- 1-Tap Tactile Status Buttons (Staff Mode) -->
-          <div v-if="role === 'clerk' && pinVerified && statusField" class="status-actions">
+          <div v-if="isStaffUnlocked && statusField" class="status-actions no-print">
             <button
               v-for="opt in statusField.options || []"
               :key="opt"
@@ -652,14 +874,18 @@ onUnmounted(() => {
         </article>
       </div>
 
-      <!-- Quiet Footer with Home Install & Offline Check -->
-      <footer class="pwa-footer">
+      <!-- Quiet Footer with Home Install, Print & Offline Check -->
+      <footer class="pwa-footer no-print">
         <span>
           {{ lang === 'ja'
-            ? `桜川町 ${spec?.departmentJa || '役場'} · v${spec?.version || 1}`
-            : `Sakuragawa ${spec?.departmentEn || 'Town Hall'} · v${spec?.version || 1}` }}
+            ? `${townInfo.nameJa} ${spec?.departmentJa || '役場'} · v${spec?.version || 1}`
+            : `${townInfo.nameEn} ${spec?.departmentEn || 'Town Hall'} · v${spec?.version || 1}` }}
         </span>
         <div class="footer-btns">
+          <button type="button" class="footer-link" @click="printPage">
+            {{ lang === 'ja' ? '印刷' : 'Print' }}
+          </button>
+          <span aria-hidden="true">·</span>
           <button type="button" class="footer-link" @click="triggerInstall">
             {{ lang === 'ja' ? 'ホーム画面に追加' : 'Install to Home' }}
           </button>
@@ -729,8 +955,41 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <!-- Edit Record Modal (Inline Staff Edit) -->
+    <div v-if="showEditModal" class="modal-backdrop no-print" @click.self="showEditModal = false">
+      <div class="modal-card">
+        <h2 class="modal-title">{{ lang === 'ja' ? `記録 #${editingRecordId} を編集` : `Edit Entry #${editingRecordId}` }}</h2>
+        <div class="form-stack">
+          <label v-for="f in spec?.fields || []" :key="f.slug" class="form-field">
+            <span>{{ f.label }}</span>
+            <select v-if="f.type === 'select' && f.options?.length" v-model="editForm[f.slug]" class="field-select">
+              <option v-if="!f.options.includes(editForm[f.slug]) && editForm[f.slug]" :value="editForm[f.slug]">{{ editForm[f.slug] }}</option>
+              <option v-for="opt in f.options" :key="opt" :value="opt">{{ opt }}</option>
+            </select>
+            <div v-else-if="isPhotoField(f)" class="photo-input-box">
+              <img v-if="isSafePhotoUrl(editForm[f.slug])" :src="editForm[f.slug]" alt="Preview" class="photo-upload-preview" />
+              <label class="btn btn-secondary btn-sm photo-upload-label">
+                <input type="file" accept="image/png,image/jpeg,image/webp" capture="environment" class="hidden-file" @change="(e) => handleFieldPhotoUpload(e, editForm, f.slug)" />
+                {{ uploadingPhoto ? '…' : (lang === 'ja' ? 'カメラ / 写真を選ぶ' : 'Take / Choose Photo') }}
+              </label>
+            </div>
+            <input v-else v-model="editForm[f.slug]" :type="f.type === 'date' ? 'date' : 'text'" class="field-input" />
+          </label>
+        </div>
+        <p v-if="editError" class="err-msg">{{ editError }}</p>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary btn-sm" @click="showEditModal = false">
+            {{ lang === 'ja' ? '閉じる' : 'Cancel' }}
+          </button>
+          <button type="button" class="btn btn-primary btn-sm" :disabled="updatingId === editingRecordId" @click="saveEditedRecord">
+            {{ lang === 'ja' ? '変更を保存' : 'Save Changes' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- Add Record Modal -->
-    <div v-if="showAddModal" class="modal-backdrop" @click.self="showAddModal = false">
+    <div v-if="showAddModal" class="modal-backdrop no-print" @click.self="showAddModal = false">
       <div class="modal-card">
         <h2 class="modal-title">{{ lang === 'ja' ? '新しく登録する' : 'Add New Entry' }}</h2>
         <div class="form-stack">
@@ -739,6 +998,13 @@ onUnmounted(() => {
             <select v-if="f.type === 'select' && f.options?.length" v-model="newRecord[f.slug]" class="field-select">
               <option v-for="opt in f.options" :key="opt" :value="opt">{{ opt }}</option>
             </select>
+            <div v-else-if="isPhotoField(f)" class="photo-input-box">
+              <img v-if="isSafePhotoUrl(newRecord[f.slug])" :src="newRecord[f.slug]" alt="Preview" class="photo-upload-preview" />
+              <label class="btn btn-secondary btn-sm photo-upload-label">
+                <input type="file" accept="image/png,image/jpeg,image/webp" capture="environment" class="hidden-file" @change="(e) => handleFieldPhotoUpload(e, newRecord, f.slug)" />
+                {{ uploadingPhoto ? '…' : (lang === 'ja' ? 'カメラ / 写真を選ぶ' : 'Take / Choose Photo') }}
+              </label>
+            </div>
             <input v-else v-model="newRecord[f.slug]" :type="f.type === 'date' ? 'date' : 'text'" class="field-input" />
           </label>
         </div>
@@ -984,14 +1250,21 @@ onUnmounted(() => {
 
 .toolbar {
   display: flex;
-  gap: 8px;
+  gap: 7px;
   align-items: center;
 }
 
 .search-input {
   flex: 1;
-  padding: 9px 13px;
-  font-size: 14.5px;
+  min-width: 0;
+  padding: 9px 12px;
+  font-size: 14px;
+}
+
+.csv-btn {
+  flex-shrink: 0;
+  padding-left: 11px;
+  padding-right: 11px;
 }
 
 .chip-scroll {
@@ -1094,6 +1367,29 @@ onUnmounted(() => {
 
 .record-head-main {
   min-width: 0;
+}
+
+.record-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.card-edit-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-2);
+  border-radius: 8px;
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.card-edit-btn:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+  background: var(--brand-tint);
 }
 
 .record-name {
@@ -1303,6 +1599,55 @@ onUnmounted(() => {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.card-map-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--brand-border);
+  background: var(--brand-tint);
+  color: var(--brand);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.card-map-btn:hover {
+  background: var(--brand);
+  color: #ffffff;
+}
+.record-photo-wrap {
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+}
+.record-photo {
+  width: 100%;
+  height: 156px;
+  object-fit: cover;
+  display: block;
+}
+.photo-input-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+.photo-upload-preview {
+  width: 100%;
+  max-height: 140px;
+  object-fit: cover;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+}
+.photo-upload-label {
+  cursor: pointer;
+}
+.hidden-file {
+  display: none;
 }
 
 @media (max-width: 640px) {

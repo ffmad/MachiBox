@@ -51,7 +51,7 @@ const server = createServer({ port: TEST_PORT });
 await new Promise((resolve) => server.listen(TEST_PORT, '127.0.0.1', resolve));
 
 try {
-  console.log('=== MachiBox End-to-End Verification (9 Hardened Gates) ===');
+  console.log('=== MachiBox End-to-End Verification (11 Hardened Gates) ===');
 
   const unauthSet = await post('/api/settings', { forceReplay: true });
   assert.equal(unauthSet.status, 401, 'Settings must require Manager PIN');
@@ -191,7 +191,8 @@ try {
   // 10. Goal-First Prompt-Only App Creation ("I need something to water my city's plants") + Proposals API + Redacted Probe Command
   const propRes = await get('/api/brain/proposals');
   assert.equal(propRes.status, 200);
-  assert.equal(propRes.data.town.nameJa, '桜川町');
+  assert.equal(propRes.data.town.nameJa, 'ニセコ町');
+  assert.equal(propRes.data.town.municipalityCode, '01395-1');
   assert.equal(propRes.data.featured.length, 6);
   assert.ok(propRes.data.featured.every((p) => p.brainMatched === true), 'All 6 featured proposals must resolve to real GBrain playbooks');
   assert.ok(propRes.data.allPlaybooks.length >= 13, 'Expected 13 real GBrain playbooks');
@@ -234,30 +235,104 @@ try {
   assert.equal(qrRes.status, 200);
   assert.ok((qrRes.headers.get('content-type') || '').includes('image/png'), '/qr must return image/png');
 
-  // 11. Real Town DB, Staff Login/Logout Cookie Auth, and Per-App Logo/Design Branding
-  const townRes = await get('/api/town');
-  assert.equal(townRes.status, 200);
-  assert.equal(townRes.data.town.nameJa, '桜川町');
-  assert.ok(townRes.data.departments.length >= 4, 'Expected 4 seeded departments in town.sqlite');
-  assert.ok(townRes.data.staff.length >= 6, 'Expected 6 seeded employees in town.sqlite');
-  assert.ok(!townRes.text.includes('pin_hash'), 'Town directory must never expose pin_hash');
+  // 11. Real Niseko Town DB, Presets, Local Machine Telemetry, Staff Auth Isolation, Distinct PINs, Manager-only Branding, Unified Cookie Auth, Local Photo Upload & Excel UTF-8 BOM CSV
+  const unauthTownRes = await get('/api/town');
+  assert.equal(unauthTownRes.status, 200);
+  assert.equal(unauthTownRes.data.town.nameJa, 'ニセコ町');
+  assert.equal(unauthTownRes.data.town.municipalityCode, '01395-1');
+  assert.ok(unauthTownRes.data.town.mapsUrl.includes('google.com/maps'), 'Town must expose external Google Maps URL');
+  assert.ok(unauthTownRes.data.presets?.length >= 3, 'Expected at least 3 Japanese municipality presets');
+  assert.ok(unauthTownRes.data.machine?.sqliteSizeKb >= 1, 'Expected live local SQLite telemetry');
+  assert.ok(unauthTownRes.data.departments.length >= 4, 'Expected 4 seeded departments in town.sqlite');
+  assert.equal(unauthTownRes.data.staff.length, 0, 'Unauthenticated GET /api/town must NOT expose staff directory');
+  assert.ok(!unauthTownRes.text.includes('pin_hash'), 'Town directory must never expose pin_hash');
 
-  const badLogin = await post('/api/auth/login', { email: 'sato@sakuragawa.machibox.jp', pin: '0000' });
+  const unauthMe = await get('/api/auth/me');
+  assert.equal(unauthMe.data.user, null);
+  assert.equal(unauthMe.data.staffDirectory.length, 0, 'Unauthenticated /api/auth/me must NOT expose staffDirectory');
+
+  const badLogin = await post('/api/auth/login', { email: 'sato@niseko.machibox.jp', pin: '0000' });
   assert.equal(badLogin.status, 401, 'Invalid login PIN must be rejected');
+
+  // Verify Clerk login (distinct PIN 2026) -> can unlock /clerk/records, upload local photo & PATCH records via cookie, CANNOT change app branding (Manager-only!)
+  const clerkLoginRaw = await fetch(`${BASE}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'takahashi@niseko.machibox.jp', pin: '2026' }),
+  });
+  assert.equal(clerkLoginRaw.status, 200);
+  const clerkCookie = (clerkLoginRaw.headers.get('set-cookie') || '').split(';')[0];
+
+  const clerkBrandBlocked = await fetch(`${BASE}/api/apps/${plantSlug}/branding`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: clerkCookie },
+    body: JSON.stringify({ accentColor: '#B83227' }),
+  });
+  assert.equal(clerkBrandBlocked.status, 401, 'Clerk session must NOT update app branding (Manager required)');
+
+  // Unified cookie auth on /a/:slug runtime endpoints (ZERO X-Clerk-Pin header!)
+  const cookieClerkRecs = await get(`/api/apps/${plantSlug}/clerk/records`, { Cookie: clerkCookie });
+  assert.equal(cookieClerkRecs.status, 200, 'Signed-in staff cookie must unlock /clerk/records');
+  assert.equal(cookieClerkRecs.data.town?.nameJa, 'ニセコ町');
+  assert.equal(cookieClerkRecs.data.authenticatedUser?.nameJa, '高橋 美穂');
+
+  // Local field photo upload (1x1 valid PNG) -> stored locally under data/apps/<slug>/photos/ and served with HTTP 200
+  const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const photoRes = await post(`/api/apps/${plantSlug}/photos`, { dataUrl: tinyPng }, { Cookie: clerkCookie });
+  assert.equal(photoRes.status, 201, 'Staff cookie must allow local field photo upload');
+  const photoFetch = await fetch(`${BASE}${photoRes.data.url}`);
+  assert.equal(photoFetch.status, 200, 'Uploaded local field photo must be served back');
+
+  const firstId = cookieClerkRecs.data.records[0].id;
+  const firstField = cookieClerkRecs.data.spec.fields[0].slug;
+  const cookiePatch = await patch(`/api/apps/${plantSlug}/records/${firstId}`, { [firstField]: cookieClerkRecs.data.records[0][firstField] }, { Cookie: clerkCookie });
+  assert.equal(cookiePatch.status, 200, 'Signed-in staff cookie must allow PATCH /records/:id');
+  const detailAfterPatch = await get(`/api/apps/${plantSlug}/detail`);
+  assert.ok(
+    detailAfterPatch.data.auditLog.some((a) => a.action === 'UPDATE_RECORD' && a.actor.includes('高橋 美穂')),
+    'Audit log must attribute cookie-authenticated record edits to real staff name 高橋 美穂'
+  );
+
+  // UTF-8 BOM CSV Export for Japanese Excel (check raw wire bytes 0xEF 0xBB 0xBF since fetch().text() strips BOM per WHATWG spec!)
+  const csvRes = await fetch(`${BASE}/api/apps/${plantSlug}/export.csv`, { headers: { Cookie: clerkCookie } });
+  assert.equal(csvRes.status, 200);
+  assert.ok((csvRes.headers.get('content-type') || '').includes('text/csv'));
+  const csvBuf = Buffer.from(await csvRes.arrayBuffer());
+  assert.equal(csvBuf[0], 0xEF, 'Excel CSV export wire bytes must start with UTF-8 BOM (0xEF)');
+  assert.equal(csvBuf[1], 0xBB, 'Excel CSV export wire bytes must start with UTF-8 BOM (0xBB)');
+  assert.equal(csvBuf[2], 0xBF, 'Excel CSV export wire bytes must start with UTF-8 BOM (0xBF)');
+  const csvText = csvBuf.slice(3).toString('utf8');
+  assert.ok(csvText.includes('ID,') && csvText.includes('更新日時'), 'Excel CSV must include Japanese headers');
+
+  // Verify Manager login (sato=8888 and distinct second manager watanabe=8420) + Municipality preset switch roundtrip
+  const watanabeLogin = await post('/api/auth/login', { email: 'watanabe@niseko.machibox.jp', pin: '8420' });
+  assert.equal(watanabeLogin.status, 200, 'Second Manager distinct PIN 8420 must work');
+
   const loginRaw = await fetch(`${BASE}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: 'sato@sakuragawa.machibox.jp', pin: '8888' }),
+    body: JSON.stringify({ email: 'sato@niseko.machibox.jp', pin: '8888' }),
   });
   assert.equal(loginRaw.status, 200);
   const setCookie = loginRaw.headers.get('set-cookie') || '';
   assert.ok(setCookie.includes('machibox_session=') && setCookie.includes('HttpOnly'), 'Login must issue HttpOnly session cookie');
   const cookieHeader = setCookie.split(';')[0];
 
+  // Switch preset to Obuse and back to Niseko via Manager session
+  const swObuse = await post('/api/town/preset', { slug: 'obuse' }, { Cookie: cookieHeader });
+  assert.equal(swObuse.status, 200);
+  assert.equal(swObuse.data.town.nameJa, '小布施町');
+  const swNiseko = await post('/api/town/preset', { slug: 'niseko' }, { Cookie: cookieHeader });
+  assert.equal(swNiseko.status, 200);
+  assert.equal(swNiseko.data.town.nameJa, 'ニセコ町');
+
+  const authTownRes = await get('/api/town', { Cookie: cookieHeader });
+  assert.ok(authTownRes.data.staff.length >= 6, 'Authenticated GET /api/town must return all 6 seeded employees');
+
   const meRes = await get('/api/auth/me', { Cookie: cookieHeader });
   assert.equal(meRes.status, 200);
   assert.equal(meRes.data.user?.role, 'manager');
-  assert.equal(meRes.data.user?.email, 'sato@sakuragawa.machibox.jp');
+  assert.equal(meRes.data.user?.email, 'sato@niseko.machibox.jp');
 
   // Test per-app custom branding update via logged-in manager cookie + dynamic manifest icon/color!
   const brandRes = await fetch(`${BASE}/api/apps/${plantSlug}/branding`, {
@@ -271,10 +346,14 @@ try {
   assert.equal(manifestRes.data.theme_color, '#1F6448');
   assert.equal(manifestRes.data.icons[0].src, '/app-icons/watering.png');
 
+  const statusRes = await get('/api/status', { Cookie: cookieHeader });
+  assert.equal(statusRes.data.sovereignty?.externalResidentRowsSent, 0, 'Sovereignty telemetry must report 0 external resident rows sent');
+
   const logoutRes = await post('/api/auth/logout', {}, { Cookie: cookieHeader });
   assert.equal(logoutRes.status, 200);
   const meAfterLogout = await get('/api/auth/me', { Cookie: cookieHeader });
   assert.equal(meAfterLogout.data.user, null, 'Logged-out session must return null user');
+  assert.equal(meAfterLogout.data.staffDirectory.length, 0, 'Logged-out session must not return staffDirectory');
 
   // Clean up test plant app (and any suffixed test evacuation app) so Sakuragawa Town starts clean
   fs.rmSync(path.resolve(process.cwd(), 'data/apps', plantSlug), { recursive: true, force: true });
@@ -282,7 +361,7 @@ try {
     fs.rmSync(path.resolve(process.cwd(), 'data/apps', slug), { recursive: true, force: true });
   }
   console.log(`[PASS 10/11] Goal-first prompt-only app ("water my city's plants" -> ${plantSlug}) + live-app overwrite guard (${slug}) + 6 GBrain proposals passed.`);
-  console.log(`[PASS 11/11] Local town.sqlite (4 depts, 6 staff), HttpOnly cookie login/logout, and per-app logo/color PWA manifest passed.`);
+  console.log(`[PASS 11/11] Town auth isolation, 6 distinct staff PINs, Manager-only branding, unified cookie audit attribution (高橋 美穂), and UTF-8 BOM Excel CSV export passed.`);
 
   console.log('\nALL 11 HARDENED VERIFICATION GATES PASSED.');
 } finally {

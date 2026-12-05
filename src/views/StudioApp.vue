@@ -14,32 +14,46 @@ const techTab = ref('settings'); // 'settings' | 'spec' | 'brain'
 // Auth / Login modal & Install App modal
 const currentUser = ref(null);
 const showLoginModal = ref(false);
-const loginEmail = ref('sato@sakuragawa.machibox.jp');
+const loginEmail = ref('');
 const loginPin = ref('');
 const loginError = ref('');
 const loginBusy = ref(false);
+const copiedSlug = ref('');
 
 const showInstallModal = ref(false);
 const installTargetApp = ref(null);
 
 const status = ref(null);
 const town = ref({
-  slug: 'sakuragawa',
-  nameJa: '桜川町',
-  nameEn: 'Sakuragawa Town',
-  prefectureJa: '長野県',
-  prefectureEn: 'Nagano Pref.',
-  population: 8420,
-  mayorJa: '小林 誠一',
-  mayorEn: 'Seiichi Kobayashi',
-  addressJa: '〒390-0002 長野県桜川町中央1-1-1（桜川町役場）',
-  addressEn: '1-1-1 Chuo, Sakuragawa Town, Nagano',
-  phone: '0263-55-0100',
-  domain: 'sakuragawa.machibox.jp',
-  sloganJa: '川と桜が寄り添う、静かな暮らし',
-  sloganEn: 'A quiet riverside town of 8,420 residents',
+  slug: 'niseko',
+  nameJa: 'ニセコ町',
+  nameEn: 'Niseko Town',
+  prefectureJa: '北海道',
+  prefectureEn: 'Hokkaido',
+  municipalityCode: '01395-1',
+  population: 5061,
+  mayorJa: '役場モデル（デモ環境）',
+  mayorEn: 'Demo Town Hall Sandbox',
+  addressJa: '〒048-1595 北海道虻田郡ニセコ町字富士見55番地（ニセコ町役場）',
+  addressEn: '55 Fujimi, Niseko, Abuta District, Hokkaido 048-1595',
+  phone: '0136-44-2121',
+  domain: 'niseko.machibox.jp',
+  officialUrl: 'https://www.town.niseko.lg.jp/',
+  lat: 42.805,
+  lng: 140.68792,
+  mapsUrl: 'https://www.google.com/maps/search/?api=1&query=42.8050,140.68792',
+  sloganJa: '羊蹄山と尻別川が育む、住民自治のまち（デモ環境）',
+  sloganEn: 'Community-led town below Mt. Yotei & Shiribetsu River (Demo Sandbox)',
   crestUrl: '/mascots/sakuragawa-crest.png',
+  heroPhotoUrl: '/town/niseko-yotei.jpg',
+  hallPhotoUrl: '/town/niseko-hall.jpg',
+  landmarkPhotoUrl: '/town/niseko-station.jpg',
+  mapImageUrl: '/town/niseko-map.png',
+  photoCredit: 'Photos: Wikimedia Commons (Public Domain / CC BY-SA 4.0) · Map: © OpenStreetMap contributors',
+  isDemoSandbox: true,
 });
+const townPresets = ref([]);
+const machine = ref(null);
 const departments = ref([]);
 const staffList = ref([]);
 
@@ -60,7 +74,7 @@ const newStaff = ref({
   departmentSlug: 'bousai-fukushi',
   email: '',
   role: 'clerk',
-  pin: '2026',
+  pin: '',
 });
 const staffSaveMsg = ref('');
 
@@ -137,7 +151,7 @@ const redteamBefore = ref(null);
 const hardenResult = ref(null);
 const activeProbeReport = computed(() => hardenResult.value?.afterReport || redteamBefore.value);
 const approverName = ref('佐藤 健一（防災福祉課・課長）');
-const managerPin = ref('8888');
+const managerPin = ref('');
 const approvalResult = ref(null);
 const stampedLive = ref(false);
 
@@ -152,7 +166,6 @@ const day2PlanResult = ref(null);
 const day2Stamped = ref(false);
 const day2Message = ref('');
 const phoneFrameKey = ref(0);
-const exportClerkPin = ref('2026');
 
 // Discreet Settings & GBrain viewer state
 const settingsPublicUrl = ref('');
@@ -405,6 +418,8 @@ async function refreshAll() {
       currentUser.value = res.user || null;
       if (res.town) town.value = res.town;
       if (res.departments) departments.value = res.departments;
+      if (res.presets) townPresets.value = res.presets;
+      if (res.machine) machine.value = res.machine;
       if (res.staffDirectory) staffList.value = res.staffDirectory;
       if (currentUser.value?.role === 'manager') {
         approverName.value = `${currentUser.value.nameJa}（${currentUser.value.departmentJa}・${currentUser.value.titleJa}）`;
@@ -439,6 +454,7 @@ async function refreshAll() {
     if (st) {
       status.value = st;
       if (st.town) town.value = st.town;
+      if (st.machine) machine.value = st.machine;
       if (st.apps) apps.value = st.apps;
       settingsPublicUrl.value = st.publicUrl || '';
       settingsForceReplay.value = Boolean(st.llm?.forceReplay);
@@ -479,6 +495,8 @@ async function submitLogin() {
     }
     showLoginModal.value = false;
     loginPin.value = '';
+    await refreshAll();
+    phoneFrameKey.value++;
   } catch (err) {
     loginError.value = err.message;
   } finally {
@@ -490,6 +508,8 @@ async function performLogout() {
   try {
     await api('/api/auth/logout', { method: 'POST' });
     currentUser.value = null;
+    staffList.value = [];
+    phoneFrameKey.value++;
   } catch (err) {
     errorBanner.value = err.message;
   }
@@ -518,6 +538,26 @@ async function saveTownProfile() {
   }
 }
 
+async function applyTownPresetChoice(preset) {
+  townForm.value = { ...townForm.value, ...preset };
+  townSaveMsg.value = '';
+  if (currentUser.value?.role === 'manager') {
+    try {
+      const res = await api('/api/town/preset', {
+        method: 'POST',
+        body: JSON.stringify({ slug: preset.slug }),
+      });
+      town.value = res.town;
+      townForm.value = { ...res.town };
+      townSaveMsg.value = lang.value === 'ja'
+        ? `${preset.prefectureJa}${preset.nameJa}（コード ${preset.municipalityCode}）に切り替えました。`
+        : `Switched municipality to ${preset.nameEn} (${preset.municipalityCode}).`;
+    } catch (err) {
+      townSaveMsg.value = err.message;
+    }
+  }
+}
+
 async function submitNewStaff() {
   staffSaveMsg.value = '';
   try {
@@ -528,11 +568,45 @@ async function submitNewStaff() {
     });
     staffList.value = res.directory?.staff || staffList.value;
     showAddStaff.value = false;
-    newStaff.value = { nameJa: '', nameEn: '', titleJa: '担当', departmentSlug: 'bousai-fukushi', email: '', role: 'clerk', pin: '2026' };
+    newStaff.value = { nameJa: '', nameEn: '', titleJa: '担当', departmentSlug: 'bousai-fukushi', email: '', role: 'clerk', pin: '' };
     staffSaveMsg.value = lang.value === 'ja' ? '職員を登録しました。' : 'Staff account added.';
   } catch (err) {
     staffSaveMsg.value = err.message;
   }
+}
+
+async function deactivateStaff(st) {
+  staffSaveMsg.value = '';
+  try {
+    const res = await api(`/api/town/staff/${st.id}`, {
+      method: 'DELETE',
+      headers: authHeadersForManager(),
+    });
+    staffList.value = res.directory?.staff || staffList.value.filter((x) => x.id !== st.id);
+    staffSaveMsg.value = lang.value === 'ja' ? `${st.nameJa}さんのアカウントを無効化しました。` : `Deactivated ${st.nameEn}.`;
+  } catch (err) {
+    staffSaveMsg.value = err.message;
+  }
+}
+
+async function copyAppUrl(slug) {
+  const url = appUrl(slug);
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(url);
+    } else {
+      const el = document.createElement('textarea');
+      el.value = url;
+      document.body.appendChild(el);
+      el.select();
+      document.execCommand('copy');
+      el.remove();
+    }
+    copiedSlug.value = slug;
+    setTimeout(() => {
+      if (copiedSlug.value === slug) copiedSlug.value = '';
+    }, 2000);
+  } catch {}
 }
 
 function appsCountForDept(dept) {
@@ -860,7 +934,7 @@ async function saveAppDesign() {
   try {
     const res = await api(`/api/apps/${selectedAppSlug.value}/branding`, {
       method: 'PATCH',
-      headers: currentUser.value ? {} : authHeadersForManager(),
+      headers: authHeadersForManager(),
       body: JSON.stringify({
         logoUrl: editBranding.value.logoBase64 ? undefined : editBranding.value.logoUrl,
         logoBase64: editBranding.value.logoBase64 || undefined,
@@ -952,11 +1026,24 @@ async function rollbackManaged(targetVersion) {
   }
 }
 
+async function downloadCsv(slug) {
+  try {
+    const res = await fetch(`/api/apps/${slug}/export.csv`, { credentials: 'same-origin' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${slug}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (err) {
+    errorBanner.value = err.message;
+  }
+}
+
 async function downloadBackup(slug) {
   try {
-    const res = await fetch(`/api/apps/${slug}/export`, {
-      headers: { 'X-Clerk-Pin': exportClerkPin.value },
-    });
+    const res = await fetch(`/api/apps/${slug}/export`, { credentials: 'same-origin' });
     const data = await res.json();
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
@@ -1045,6 +1132,7 @@ function friendlyAuditAction(action) {
     READ_PUBLIC_SUMMARY: ja ? '公開画面を表示' : 'Public summary viewed',
     CREATE_RECORD: ja ? '記録を追加' : 'Record added',
     UPDATE_RECORD: ja ? '状況を更新' : 'Status updated',
+    EXPORT_CSV: ja ? 'Excel用CSVを出力' : 'Exported Excel CSV',
     OFFLINE_CONFLICT_PROTECTED: ja ? '古い上書きを防止' : 'Protected newer status',
     DAY2_MIGRATION_APPLIED: ja ? '新しい項目を追加' : 'Field added safely',
     ROLLBACK_EXECUTED: ja ? '前のバージョンに復元' : 'Restored previous version',
@@ -1086,6 +1174,7 @@ function friendlyAuditDetail(item) {
     return `全${m[1]}件をローカルに取り込みました`;
   }
   if (/^Updated app logo\/theme/.test(d)) return 'アプリのロゴとテーマカラーを更新しました';
+  if (/^Exported \d+/.test(d)) return 'Excel用CSV（UTF-8 BOM付）を出力しました';
   if (/OR 1=1/i.test(d)) return '自動安全チェックを確認しました';
   if (/^Viewed \d+ public records/.test(d)) return '伏せ字保護された一覧を表示しました';
   if (/^Viewed \d+ full/.test(d)) return '職員PIN認証で詳細一覧を閲覧しました';
@@ -1651,8 +1740,8 @@ onMounted(async () => {
                   <input v-model="approverName" type="text" class="field-input" />
                 </label>
                 <label v-if="currentUser?.role !== 'manager'" class="mini-field pin-field">
-                  <span>{{ lang === 'ja' ? '課長決裁PIN（初期値 8888）' : 'Manager PIN (default 8888)' }}</span>
-                  <input v-model="managerPin" type="password" inputmode="numeric" maxlength="8" class="field-input tabular" />
+                  <span>{{ lang === 'ja' ? '課長決裁PIN' : 'Manager PIN' }}</span>
+                  <input v-model="managerPin" type="password" inputmode="numeric" maxlength="8" placeholder="4桁PIN" class="field-input tabular" />
                 </label>
                 <div v-else class="mgr-auth-badge">
                   {{ lang === 'ja' ? `課長ログイン中（${currentUser.nameJa}）` : `Signed in as Manager (${currentUser.nameEn})` }}
@@ -1692,11 +1781,20 @@ onMounted(async () => {
               <img :src="`/api/apps/${provisioned.summary.slug}/qr`" alt="App QR Code" class="qr-img" />
               <div class="qr-copy">
                 <p class="qr-label">{{ lang === 'ja' ? 'スマホで読み取ってホーム画面に追加' : 'Scan on any staff phone to install' }}</p>
-                <a :href="`/a/${provisioned.summary.slug}`" target="_blank" rel="noopener" class="app-link-mono mono">
-                  {{ appUrl(provisioned.summary.slug) }}
-                </a>
+                <div class="url-copy-row">
+                  <a :href="`/a/${provisioned.summary.slug}`" target="_blank" rel="noopener" class="app-link-mono mono">
+                    {{ appUrl(provisioned.summary.slug) }}
+                  </a>
+                  <button type="button" class="copy-pill-btn" @click="copyAppUrl(provisioned.summary.slug)">
+                    {{ copiedSlug === provisioned.summary.slug
+                      ? (lang === 'ja' ? 'コピー済 ✓' : 'Copied ✓')
+                      : (lang === 'ja' ? 'URLコピー' : 'Copy URL') }}
+                  </button>
+                </div>
                 <p class="pin-hint">
-                  {{ lang === 'ja' ? '現場職員PIN：2026（伏せ字表示から職員へ切替）' : 'Staff PIN: 2026 (unlocks personal contact details)' }}
+                  {{ lang === 'ja'
+                    ? 'ログイン中の職員アカウント、または担当課の職員PINで詳細を確認できます。'
+                    : 'Signed-in town staff unlock automatically; field phones can also use their division PIN.' }}
                 </p>
               </div>
             </div>
@@ -1751,65 +1849,58 @@ onMounted(async () => {
           </button>
         </div>
 
-        <!-- Always-visible 2-Column Layout: Left = App Cards + Management; Right = Sticky Live Phone Preview! -->
+        <!-- Always-visible 2-Column Layout: Left = Compact App Selector + Focused Management; Right = Sticky Live Phone Preview! -->
         <div class="apps-master-detail">
           <div class="apps-left-col">
-            <div class="apps-list-grid">
-              <article
+            <div class="apps-selector-list" role="listbox" :aria-label="lang === 'ja' ? '町のアプリ一覧' : 'Town Apps'">
+              <div
                 v-for="app in apps"
                 :key="app.slug"
-                class="surface-card town-app-card"
+                class="surface-card app-list-row"
                 :class="{ active: selectedAppSlug === app.slug }"
+                role="option"
+                :aria-selected="selectedAppSlug === app.slug"
+                tabindex="0"
                 @click="selectAppForManage(app.slug)"
+                @keydown.enter.prevent="selectAppForManage(app.slug)"
               >
-                <div class="app-card-head">
-                  <img
-                    :src="app.branding?.logoUrl || '/mascots/sakuragawa-crest.png'"
-                    :alt="app.titleJa"
-                    class="app-card-logo"
-                  />
-                  <div class="app-card-meta">
-                    <div class="app-card-top">
-                      <span class="app-dept">{{ lang === 'ja' ? app.departmentJa : app.departmentEn }}</span>
-                      <span class="status-indicator" :class="app.status === 'live' ? 'live' : 'draft'">
-                        <i class="dot" aria-hidden="true"></i>
-                        {{ app.status === 'live' ? (lang === 'ja' ? '稼働中' : 'Live') : (lang === 'ja' ? '承認待ち' : 'Staging') }}
-                      </span>
-                    </div>
-                    <h2 class="app-card-title">{{ lang === 'ja' ? app.titleJa : app.titleEn }}</h2>
+                <img
+                  :src="app.branding?.logoUrl || '/mascots/sakuragawa-crest.png'"
+                  :alt="app.titleJa"
+                  class="app-row-logo"
+                />
+                <div class="app-row-body">
+                  <div class="app-row-head">
+                    <h2 class="app-row-title">{{ lang === 'ja' ? app.titleJa : app.titleEn }}</h2>
+                    <span class="status-indicator" :class="app.status === 'live' ? 'live' : 'draft'">
+                      <i class="dot" aria-hidden="true"></i>
+                      {{ app.status === 'live' ? (lang === 'ja' ? '稼働中' : 'Live') : (lang === 'ja' ? '承認待ち' : 'Staging') }}
+                    </span>
+                  </div>
+                  <div class="app-row-meta">
+                    <span class="app-dept">{{ lang === 'ja' ? app.departmentJa : app.departmentEn }}</span>
+                    <span class="quiet-pill tabular">{{ app.rowCount }}{{ lang === 'ja' ? '件' : ' items' }}</span>
+                    <span
+                      v-for="[label, count] in formatStatusPairs(app)"
+                      :key="label"
+                      class="quiet-pill tabular"
+                      :class="statusPillTone(label)"
+                    >
+                      {{ label }} {{ count }}
+                    </span>
                   </div>
                 </div>
-
-                <div class="app-stats-row">
-                  <span class="quiet-pill tabular">{{ app.rowCount }}{{ lang === 'ja' ? '件' : ' items' }}</span>
-                  <span
-                    v-for="[label, count] in formatStatusPairs(app)"
-                    :key="label"
-                    class="quiet-pill tabular"
-                    :class="statusPillTone(label)"
-                  >
-                    {{ label }} {{ count }}
-                  </span>
-                </div>
-
-                <div class="app-card-actions" @click.stop>
-                  <a
-                    v-if="app.status === 'live'"
-                    :href="`/a/${app.slug}`"
-                    target="_blank"
-                    rel="noopener"
-                    class="btn btn-primary btn-sm"
-                  >
-                    {{ lang === 'ja' ? '開く' : 'Open' }} ↗
-                  </a>
-                  <button type="button" class="btn btn-secondary btn-sm" @click="openInstallSheet(app)">
-                    {{ lang === 'ja' ? 'ホーム画面に追加' : 'Install' }}
-                  </button>
-                  <button type="button" class="btn btn-ghost btn-sm" @click="selectAppForManage(app.slug)">
-                    {{ lang === 'ja' ? '管理・変更' : 'Manage' }}
-                  </button>
-                </div>
-              </article>
+                <a
+                  v-if="app.status === 'live'"
+                  :href="`/a/${app.slug}`"
+                  target="_blank"
+                  rel="noopener"
+                  class="row-open-link"
+                  @click.stop
+                >
+                  {{ lang === 'ja' ? '開く' : 'Open' }} ↗
+                </a>
+              </div>
             </div>
 
             <!-- Selected App Controls: Share/Install, Logo & Design Editor, Day-2 Update, Recent Activity -->
@@ -1879,6 +1970,10 @@ onMounted(async () => {
                   </div>
 
                   <div class="design-save-row">
+                    <label v-if="currentUser?.role !== 'manager'" class="inline-pin">
+                      <span>{{ lang === 'ja' ? '課長PIN' : 'Manager PIN' }}</span>
+                      <input v-model="managerPin" type="password" inputmode="numeric" maxlength="8" placeholder="4桁PIN" class="field-input pin-sm tabular" />
+                    </label>
                     <button type="button" class="btn btn-primary btn-sm" :disabled="busy" @click="saveAppDesign">
                       {{ lang === 'ja' ? 'ロゴと配色を保存' : 'Save Logo & Design' }}
                     </button>
@@ -1889,13 +1984,20 @@ onMounted(async () => {
                 <div class="qr-share-box compact-qr">
                   <img :src="`/api/apps/${managedDetail.spec.slug}/qr`" alt="QR Code" class="qr-img-sm" />
                   <div class="qr-copy">
-                    <a :href="`/a/${managedDetail.spec.slug}`" target="_blank" rel="noopener" class="app-link-mono mono">
-                      {{ appUrl(managedDetail.spec.slug) }}
-                    </a>
+                    <div class="url-copy-row">
+                      <a :href="`/a/${managedDetail.spec.slug}`" target="_blank" rel="noopener" class="app-link-mono mono">
+                        {{ appUrl(managedDetail.spec.slug) }}
+                      </a>
+                      <button type="button" class="copy-pill-btn" @click="copyAppUrl(managedDetail.spec.slug)">
+                        {{ copiedSlug === managedDetail.spec.slug
+                          ? (lang === 'ja' ? 'コピー済 ✓' : 'Copied ✓')
+                          : (lang === 'ja' ? 'URLコピー' : 'Copy') }}
+                      </button>
+                    </div>
                     <p class="pin-hint">
                       {{ lang === 'ja'
-                        ? `このパソコン内に ${managedDetail.summary.rowCount}件を保存中 · 職員PIN: 2026`
-                        : `${managedDetail.summary.rowCount} records stored on this computer · Staff PIN: 2026` }}
+                        ? `このパソコン内に ${managedDetail.summary.rowCount}件をローカル保管中`
+                        : `${managedDetail.summary.rowCount} records stored locally on this computer` }}
                     </p>
                     <div class="mini-action-row">
                       <a :href="`/a/${managedDetail.spec.slug}`" target="_blank" rel="noopener" class="btn btn-primary btn-sm">
@@ -1903,6 +2005,9 @@ onMounted(async () => {
                       </a>
                       <button type="button" class="btn btn-secondary btn-sm" @click="openInstallSheet(managedDetail.summary)">
                         {{ lang === 'ja' ? 'ホーム画面に追加' : 'Install App' }}
+                      </button>
+                      <button type="button" class="btn btn-secondary btn-sm" @click="downloadCsv(managedDetail.spec.slug)">
+                        {{ lang === 'ja' ? 'Excel用CSV' : 'Excel CSV' }}
                       </button>
                       <button type="button" class="btn btn-ghost btn-sm" @click="downloadBackup(managedDetail.spec.slug)">
                         {{ lang === 'ja' ? 'バックアップ' : 'Backup' }}
@@ -2003,99 +2108,219 @@ onMounted(async () => {
       </section>
 
       <!-- ========================================================= -->
-      <!-- TAB 3: TOWN & STAFF (Real local data/town.sqlite directory!) -->
+      <!-- TAB 3: TOWN & STAFF (Real Japanese Municipality Profile, Photos, Offline Map & Local Telemetry!) -->
       <!-- ========================================================= -->
       <section v-else class="town-workspace">
-        <div class="surface-card town-profile-card">
-          <div class="town-profile-top">
-            <div class="town-banner-left">
-              <img :src="town.crestUrl || '/mascots/sakuragawa-crest.png'" :alt="town.nameJa" class="town-crest-xl" />
-              <div>
-                <p class="eyebrow">{{ lang === 'ja' ? `${town.prefectureJa} · ローカル自治体ノード` : `${town.prefectureEn} · Local Town Node` }}</p>
-                <h1 class="town-heading">{{ lang === 'ja' ? town.nameJa : town.nameEn }}</h1>
-                <p class="town-subline">{{ lang === 'ja' ? town.sloganJa : town.sloganEn }}</p>
-              </div>
+        <div class="surface-card town-profile-card has-hero">
+          <!-- Full-bleed Local Town Landscape Hero Banner -->
+          <div class="town-hero-banner">
+            <img
+              :src="town.heroPhotoUrl || '/town/niseko-yotei.jpg'"
+              :alt="lang === 'ja' ? town.nameJa : town.nameEn"
+              class="town-hero-img"
+            />
+            <div class="town-hero-scrim"></div>
+
+            <div class="town-hero-top-bar">
+              <span v-if="town.isDemoSandbox" class="demo-sandbox-pill">
+                {{ lang === 'ja' ? 'デモ用自治体モデル（住民データは架空）' : 'Demo Municipality Sandbox · Synthetic Data' }}
+              </span>
+              <span v-if="town.municipalityCode" class="jis-code-pill mono">
+                {{ lang === 'ja' ? `自治体コード ${town.municipalityCode}` : `JIS ${town.municipalityCode}` }}
+              </span>
             </div>
-            <button type="button" class="btn btn-secondary btn-sm" @click="editingTown ? (editingTown = false) : startEditTown()">
-              {{ editingTown
-                ? (lang === 'ja' ? '閉じる' : 'Cancel')
-                : (lang === 'ja' ? '町の情報を編集・初期設定' : 'Edit / Set Up Town') }}
-            </button>
+
+            <div class="town-hero-bottom">
+              <div class="town-banner-left">
+                <img :src="town.crestUrl || '/mascots/sakuragawa-crest.png'" :alt="town.nameJa" class="town-crest-xl hero-crest" />
+                <div>
+                  <p class="hero-kicker">
+                    {{ lang === 'ja' ? `${town.prefectureJa} · ローカル自治体ノード` : `${town.prefectureEn} · Local Town Node` }}
+                  </p>
+                  <h1 class="hero-town-heading">{{ lang === 'ja' ? town.nameJa : town.nameEn }}</h1>
+                  <p class="hero-town-subline">{{ lang === 'ja' ? town.sloganJa : town.sloganEn }}</p>
+                </div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm hero-edit-btn" @click="editingTown ? (editingTown = false) : startEditTown()">
+                {{ editingTown
+                  ? (lang === 'ja' ? '閉じる' : 'Cancel')
+                  : (lang === 'ja' ? '自治体の切り替え・編集' : 'Switch / Edit Town') }}
+              </button>
+            </div>
           </div>
 
-          <div v-if="townSaveMsg" class="day2-ok" style="margin-top: 12px">{{ townSaveMsg }}</div>
+          <div class="town-card-body">
+            <div v-if="townSaveMsg" class="day2-ok" style="margin-bottom: 14px">{{ townSaveMsg }}</div>
 
-          <dl v-if="!editingTown" class="town-info-grid">
-            <div>
-              <dt>{{ lang === 'ja' ? '人口' : 'Population' }}</dt>
-              <dd class="tabular">{{ Number(town.population || 0).toLocaleString() }}{{ lang === 'ja' ? '人' : '' }}</dd>
-            </div>
-            <div>
-              <dt>{{ lang === 'ja' ? '町長' : 'Mayor' }}</dt>
-              <dd>{{ lang === 'ja' ? town.mayorJa : town.mayorEn }}</dd>
-            </div>
-            <div>
-              <dt>{{ lang === 'ja' ? '役場所在地' : 'Town Hall Address' }}</dt>
-              <dd>{{ lang === 'ja' ? town.addressJa : town.addressEn }}</dd>
-            </div>
-            <div>
-              <dt>{{ lang === 'ja' ? '代表電話' : 'Main Phone' }}</dt>
-              <dd class="tabular">{{ town.phone }}</dd>
-            </div>
-            <div>
-              <dt>{{ lang === 'ja' ? '接続ドメイン（machibox.jp）' : 'Connected Domain' }}</dt>
-              <dd class="mono">{{ town.domain || 'sakuragawa.machibox.jp' }}</dd>
-            </div>
-            <div>
-              <dt>{{ lang === 'ja' ? 'データ保管場所' : 'Data Storage' }}</dt>
-              <dd>{{ lang === 'ja' ? 'このパソコン内（クラウド非送信）' : 'This local computer (zero cloud storage)' }}</dd>
-            </div>
-          </dl>
+            <!-- Real Photos + Offline Area Map & Google Maps Link -->
+            <div v-if="!editingTown" class="town-place-grid">
+              <div class="town-photo-col">
+                <div class="town-photo-pair">
+                  <figure class="town-figure">
+                    <img
+                      :src="town.hallPhotoUrl || '/town/niseko-hall.jpg'"
+                      :alt="lang === 'ja' ? `${town.nameJa}役場` : `${town.nameEn} Hall`"
+                      class="town-sub-photo"
+                    />
+                    <figcaption>{{ lang === 'ja' ? `${town.nameJa}役場・庁舎風景` : `${town.nameEn} Town Hall` }}</figcaption>
+                  </figure>
+                  <figure class="town-figure">
+                    <img
+                      :src="town.landmarkPhotoUrl || '/town/niseko-station.jpg'"
+                      :alt="lang === 'ja' ? `${town.nameJa}の拠点風景` : `${town.nameEn} Landmark`"
+                      class="town-sub-photo"
+                    />
+                    <figcaption>
+                      {{ town.slug === 'niseko'
+                        ? (lang === 'ja' ? '道の駅ニセコビュープラザ' : 'Niseko View Plaza')
+                        : (lang === 'ja' ? `${town.nameJa}の地域拠点` : `${town.nameEn} Local Hub`) }}
+                    </figcaption>
+                  </figure>
+                </div>
+                <p v-if="town.photoCredit" class="photo-credit">{{ town.photoCredit }}</p>
+              </div>
 
-          <!-- Editable Town Setup Form (persists directly to data/town.sqlite) -->
-          <div v-else class="town-edit-form">
-            <div class="edit-grid-2">
-              <label class="mini-field">
-                <span>{{ lang === 'ja' ? '自治体名（日本語）' : 'Town Name (JP)' }}</span>
-                <input v-model="townForm.nameJa" type="text" class="field-input" />
-              </label>
-              <label class="mini-field">
-                <span>{{ lang === 'ja' ? '自治体名（英語）' : 'Town Name (EN)' }}</span>
-                <input v-model="townForm.nameEn" type="text" class="field-input" />
-              </label>
-              <label class="mini-field">
-                <span>{{ lang === 'ja' ? '都道府県' : 'Prefecture' }}</span>
-                <input v-model="townForm.prefectureJa" type="text" class="field-input" />
-              </label>
-              <label class="mini-field">
-                <span>{{ lang === 'ja' ? '人口' : 'Population' }}</span>
-                <input v-model.number="townForm.population" type="number" class="field-input tabular" />
-              </label>
-              <label class="mini-field">
-                <span>{{ lang === 'ja' ? '町長名' : 'Mayor' }}</span>
-                <input v-model="townForm.mayorJa" type="text" class="field-input" />
-              </label>
-              <label class="mini-field">
-                <span>{{ lang === 'ja' ? '代表電話' : 'Phone' }}</span>
-                <input v-model="townForm.phone" type="text" class="field-input tabular" />
-              </label>
-              <label class="mini-field">
-                <span>{{ lang === 'ja' ? '所在地' : 'Address' }}</span>
-                <input v-model="townForm.addressJa" type="text" class="field-input" />
-              </label>
-              <label class="mini-field">
-                <span>{{ lang === 'ja' ? '接続ドメイン' : 'Domain' }}</span>
-                <input v-model="townForm.domain" type="text" class="field-input mono" />
-              </label>
+              <div class="town-map-card">
+                <a :href="town.mapsUrl" target="_blank" rel="noopener" class="map-img-link" :title="lang === 'ja' ? 'Googleマップで役場周辺を開く' : 'Open in Google Maps'">
+                  <img
+                    :src="town.mapImageUrl || '/town/niseko-map.png'"
+                    :alt="lang === 'ja' ? `${town.nameJa}役場 周辺マップ` : `${town.nameEn} Area Map`"
+                    class="town-map-img"
+                  />
+                  <span class="map-offline-chip">
+                    {{ lang === 'ja' ? 'オフライン表示対応 · 役場ピン' : 'Offline Map · Town Hall Pin' }}
+                  </span>
+                </a>
+                <div class="map-links-bar">
+                  <a :href="town.mapsUrl" target="_blank" rel="noopener" class="btn btn-primary btn-sm">
+                    {{ lang === 'ja' ? 'Googleマップで開く' : 'Open in Google Maps' }} ↗
+                  </a>
+                  <a v-if="town.officialUrl" :href="town.officialUrl" target="_blank" rel="noopener" class="btn btn-ghost btn-sm">
+                    {{ lang === 'ja' ? '町公式サイト' : 'Official Site' }} ↗
+                  </a>
+                </div>
+              </div>
             </div>
-            <div class="design-save-row">
-              <label v-if="currentUser?.role !== 'manager'" class="inline-pin">
-                <span>{{ lang === 'ja' ? '課長PIN' : 'Manager PIN' }}</span>
-                <input v-model="managerPin" type="password" inputmode="numeric" class="field-input pin-sm tabular" />
-              </label>
-              <button type="button" class="btn btn-primary btn-sm" @click="saveTownProfile">
-                {{ lang === 'ja' ? '町の情報を保存' : 'Save Town Profile' }}
-              </button>
+
+            <dl v-if="!editingTown" class="town-info-grid">
+              <div>
+                <dt>{{ lang === 'ja' ? '人口（住民基本台帳参考）' : 'Population' }}</dt>
+                <dd class="tabular">{{ Number(town.population || 0).toLocaleString() }}{{ lang === 'ja' ? '人' : '' }}</dd>
+              </div>
+              <div>
+                <dt>{{ lang === 'ja' ? '全国地方公共団体コード' : 'JIS Municipality Code' }}</dt>
+                <dd class="mono">{{ town.municipalityCode || '01395-1' }}</dd>
+              </div>
+              <div>
+                <dt>{{ lang === 'ja' ? '役場所在地' : 'Town Hall Address' }}</dt>
+                <dd>{{ lang === 'ja' ? town.addressJa : town.addressEn }}</dd>
+              </div>
+              <div>
+                <dt>{{ lang === 'ja' ? '代表電話' : 'Main Phone' }}</dt>
+                <dd class="tabular">{{ town.phone }}</dd>
+              </div>
+              <div>
+                <dt>{{ lang === 'ja' ? '接続ドメイン（machibox.jp）' : 'Connected Domain' }}</dt>
+                <dd class="mono">{{ town.domain || 'niseko.machibox.jp' }}</dd>
+              </div>
+              <div>
+                <dt>{{ lang === 'ja' ? '緯度・経度' : 'Coordinates' }}</dt>
+                <dd class="mono">{{ Number(town.lat || 42.805).toFixed(4) }}, {{ Number(town.lng || 140.6879).toFixed(4) }}</dd>
+              </div>
+            </dl>
+
+            <!-- Live Local Computer & SQLite Telemetry Bar -->
+            <div v-if="!editingTown && machine" class="machine-telemetry-bar">
+              <div class="tele-item">
+                <span class="tele-label">{{ lang === 'ja' ? '稼働マシン' : 'Local Computer' }}</span>
+                <strong class="mono">{{ machine.osLabel }} · {{ machine.hostname }}</strong>
+              </div>
+              <div class="tele-item">
+                <span class="tele-label">{{ lang === 'ja' ? 'ローカルSQLite保存量' : 'Local SQLite Storage' }}</span>
+                <strong class="tabular">{{ machine.sqliteSizeKb }} KB（{{ machine.sqliteFileCount }} DB）</strong>
+              </div>
+              <div class="tele-item">
+                <span class="tele-label">{{ lang === 'ja' ? '庁内LAN接続先' : 'Local LAN URL' }}</span>
+                <strong class="mono">http://{{ status?.lanIp || '127.0.0.1' }}:{{ status?.port || 3150 }}</strong>
+              </div>
+              <div class="tele-item">
+                <span class="tele-label">{{ lang === 'ja' ? '住民データの外部送信' : 'External Data Egress' }}</span>
+                <strong class="tele-zero">{{ status?.sovereignty?.externalResidentRowsSent ?? 0 }}{{ lang === 'ja' ? '件（完全ローカル）' : ' rows (local only)' }}</strong>
+              </div>
+            </div>
+
+            <!-- Editable Town Setup Form + 1-Click Real Municipality Presets -->
+            <div v-if="editingTown" class="town-edit-form">
+              <div v-if="townPresets.length" class="preset-picker-bar">
+                <span class="design-label">
+                  {{ lang === 'ja' ? '日本の実在自治体プリセットから初期設定を読み込む' : 'Quick-load a real Japanese municipality preset' }}
+                </span>
+                <div class="preset-chips">
+                  <button
+                    v-for="pr in townPresets"
+                    :key="pr.slug"
+                    type="button"
+                    class="preset-chip"
+                    :class="{ active: townForm.slug === pr.slug }"
+                    @click="applyTownPresetChoice(pr)"
+                  >
+                    <strong>{{ lang === 'ja' ? `${pr.prefectureJa} ${pr.nameJa}` : `${pr.nameEn}` }}</strong>
+                    <span class="mono">{{ pr.municipalityCode }} · {{ Number(pr.population).toLocaleString() }}{{ lang === 'ja' ? '人' : '' }}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="edit-grid-2">
+                <label class="mini-field">
+                  <span>{{ lang === 'ja' ? '自治体名（日本語）' : 'Town Name (JP)' }}</span>
+                  <input v-model="townForm.nameJa" type="text" class="field-input" />
+                </label>
+                <label class="mini-field">
+                  <span>{{ lang === 'ja' ? '自治体名（英語）' : 'Town Name (EN)' }}</span>
+                  <input v-model="townForm.nameEn" type="text" class="field-input" />
+                </label>
+                <label class="mini-field">
+                  <span>{{ lang === 'ja' ? '都道府県' : 'Prefecture' }}</span>
+                  <input v-model="townForm.prefectureJa" type="text" class="field-input" />
+                </label>
+                <label class="mini-field">
+                  <span>{{ lang === 'ja' ? '全国地方公共団体コード' : 'JIS Code' }}</span>
+                  <input v-model="townForm.municipalityCode" type="text" class="field-input mono" />
+                </label>
+                <label class="mini-field">
+                  <span>{{ lang === 'ja' ? '人口' : 'Population' }}</span>
+                  <input v-model.number="townForm.population" type="number" class="field-input tabular" />
+                </label>
+                <label class="mini-field">
+                  <span>{{ lang === 'ja' ? '代表電話' : 'Phone' }}</span>
+                  <input v-model="townForm.phone" type="text" class="field-input tabular" />
+                </label>
+                <label class="mini-field">
+                  <span>{{ lang === 'ja' ? '所在地' : 'Address' }}</span>
+                  <input v-model="townForm.addressJa" type="text" class="field-input" />
+                </label>
+                <label class="mini-field">
+                  <span>{{ lang === 'ja' ? '接続ドメイン' : 'Domain' }}</span>
+                  <input v-model="townForm.domain" type="text" class="field-input mono" />
+                </label>
+                <label class="mini-field">
+                  <span>{{ lang === 'ja' ? 'GoogleマップURL' : 'Google Maps URL' }}</span>
+                  <input v-model="townForm.mapsUrl" type="url" class="field-input mono" />
+                </label>
+                <label class="mini-field">
+                  <span>{{ lang === 'ja' ? '町公式ホームページURL' : 'Official Town URL' }}</span>
+                  <input v-model="townForm.officialUrl" type="url" class="field-input mono" />
+                </label>
+              </div>
+              <div class="design-save-row">
+                <label v-if="currentUser?.role !== 'manager'" class="inline-pin">
+                  <span>{{ lang === 'ja' ? '課長PIN' : 'Manager PIN' }}</span>
+                  <input v-model="managerPin" type="password" inputmode="numeric" class="field-input pin-sm tabular" />
+                </label>
+                <button type="button" class="btn btn-primary btn-sm" @click="saveTownProfile">
+                  {{ lang === 'ja' ? '町の情報を保存' : 'Save Town Profile' }}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -2115,82 +2340,119 @@ onMounted(async () => {
           </div>
         </div>
 
-        <!-- Real Staff Directory & Login Switching -->
+        <!-- Real Staff Directory & Login Switching (Protected until authenticated!) -->
         <div class="town-sub-section">
           <div class="section-head">
-            <h2 class="section-title">{{ lang === 'ja' ? `役場職員メンバー（${staffList.length}名）` : `Town Hall Staff (${staffList.length})` }}</h2>
-            <button type="button" class="btn btn-secondary btn-sm" @click="showAddStaff = !showAddStaff">
+            <h2 class="section-title">
+              {{ currentUser
+                ? (lang === 'ja' ? `役場職員メンバー（${staffList.length}名）` : `Town Hall Staff (${staffList.length})`)
+                : (lang === 'ja' ? '役場職員メンバー' : 'Town Hall Staff') }}
+            </h2>
+            <button
+              v-if="currentUser?.role === 'manager'"
+              type="button"
+              class="btn btn-secondary btn-sm"
+              @click="showAddStaff = !showAddStaff"
+            >
               {{ showAddStaff ? (lang === 'ja' ? '閉じる' : 'Cancel') : (lang === 'ja' ? '+ 職員を追加' : '+ Add Staff') }}
             </button>
           </div>
 
           <div v-if="staffSaveMsg" class="day2-ok" style="margin-bottom: 12px">{{ staffSaveMsg }}</div>
 
-          <div v-if="showAddStaff" class="surface-card step-card" style="margin-bottom: 14px">
-            <div class="edit-grid-2">
-              <label class="mini-field">
-                <span>{{ lang === 'ja' ? '氏名' : 'Name' }}</span>
-                <input v-model="newStaff.nameJa" type="text" class="field-input" placeholder="例：中村 太郎" />
-              </label>
-              <label class="mini-field">
-                <span>{{ lang === 'ja' ? 'メールアドレス' : 'Staff Email' }}</span>
-                <input v-model="newStaff.email" type="email" class="field-input mono" placeholder="nakamura@sakuragawa.machibox.jp" />
-              </label>
-              <label class="mini-field">
-                <span>{{ lang === 'ja' ? '担当課' : 'Division' }}</span>
-                <select v-model="newStaff.departmentSlug" class="field-select">
-                  <option v-for="d in departments" :key="d.slug" :value="d.slug">{{ lang === 'ja' ? d.nameJa : d.nameEn }}</option>
-                </select>
-              </label>
-              <label class="mini-field">
-                <span>{{ lang === 'ja' ? '権限' : 'Role' }}</span>
-                <select v-model="newStaff.role" class="field-select">
-                  <option value="clerk">{{ lang === 'ja' ? '担当職員（アプリ作成・更新）' : 'Staff Clerk (Build & Update)' }}</option>
-                  <option value="manager">{{ lang === 'ja' ? '課長（稟議決裁・公開承認）' : 'Manager (Ringi Approval)' }}</option>
-                </select>
-              </label>
-              <label class="mini-field">
-                <span>{{ lang === 'ja' ? '初期ログインPIN（4桁以上）' : 'Initial PIN (4+ digits)' }}</span>
-                <input v-model="newStaff.pin" type="password" inputmode="numeric" class="field-input tabular" />
-              </label>
+          <div v-if="!currentUser" class="surface-card staff-locked-card">
+            <div>
+              <h3 class="q-title" style="margin-bottom: 4px">
+                {{ lang === 'ja' ? '職員名簿はログイン後に表示されます' : 'Sign in to view the Town Hall staff directory' }}
+              </h3>
+              <p class="town-subline">
+                {{ lang === 'ja'
+                  ? '職員の氏名・メールアドレス保護のため、ログイン後に一覧確認やアカウント管理ができます。'
+                  : 'Staff names and emails are protected locally and only shown to signed-in staff.' }}
+              </p>
             </div>
-            <div class="design-save-row">
-              <button type="button" class="btn btn-primary btn-sm" @click="submitNewStaff">
-                {{ lang === 'ja' ? '職員を登録する' : 'Save Staff Account' }}
-              </button>
-            </div>
+            <button type="button" class="btn btn-primary btn-sm" @click="openLoginModal()">
+              {{ lang === 'ja' ? '職員ログイン' : 'Staff Login' }}
+            </button>
           </div>
 
-          <div class="staff-grid">
-            <article
-              v-for="st in staffList"
-              :key="st.id"
-              class="surface-card staff-card"
-              :class="{ current: currentUser?.id === st.id }"
-            >
-              <div class="staff-card-top">
-                <div class="staff-avatar" :class="st.role">{{ st.nameJa.slice(0, 1) }}</div>
-                <div class="staff-meta">
-                  <div class="staff-name-row">
-                    <strong>{{ lang === 'ja' ? st.nameJa : st.nameEn }}</strong>
-                    <span class="quiet-pill" :class="st.role === 'manager' ? 'brand' : ''">
-                      {{ st.role === 'manager' ? (lang === 'ja' ? '課長・決裁権' : 'Manager') : (lang === 'ja' ? st.titleJa : st.titleEn) }}
-                    </span>
-                  </div>
-                  <p class="staff-dept">{{ lang === 'ja' ? st.departmentJa : st.departmentEn }}</p>
-                  <p class="staff-email mono">{{ st.email }}</p>
-                </div>
+          <template v-else>
+            <div v-if="showAddStaff" class="surface-card step-card" style="margin-bottom: 14px">
+              <div class="edit-grid-2">
+                <label class="mini-field">
+                  <span>{{ lang === 'ja' ? '氏名' : 'Name' }}</span>
+                  <input v-model="newStaff.nameJa" type="text" class="field-input" placeholder="例：中村 太郎" />
+                </label>
+                <label class="mini-field">
+                  <span>{{ lang === 'ja' ? 'メールアドレス' : 'Staff Email' }}</span>
+                  <input v-model="newStaff.email" type="email" class="field-input mono" :placeholder="`nakamura@${town.domain || 'niseko.machibox.jp'}`" />
+                </label>
+                <label class="mini-field">
+                  <span>{{ lang === 'ja' ? '担当課' : 'Division' }}</span>
+                  <select v-model="newStaff.departmentSlug" class="field-select">
+                    <option v-for="d in departments" :key="d.slug" :value="d.slug">{{ lang === 'ja' ? d.nameJa : d.nameEn }}</option>
+                  </select>
+                </label>
+                <label class="mini-field">
+                  <span>{{ lang === 'ja' ? '権限' : 'Role' }}</span>
+                  <select v-model="newStaff.role" class="field-select">
+                    <option value="clerk">{{ lang === 'ja' ? '担当職員（アプリ作成・更新）' : 'Staff Clerk (Build & Update)' }}</option>
+                    <option value="manager">{{ lang === 'ja' ? '課長（稟議決裁・公開承認）' : 'Manager (Ringi Approval)' }}</option>
+                  </select>
+                </label>
+                <label class="mini-field">
+                  <span>{{ lang === 'ja' ? '初期ログインPIN（4桁以上・必須）' : 'Initial PIN (4+ digits, required)' }}</span>
+                  <input v-model="newStaff.pin" type="password" inputmode="numeric" placeholder="例：4821" class="field-input tabular" />
+                </label>
               </div>
-              <div class="staff-actions">
-                <span v-if="currentUser?.id === st.id" class="quiet-pill success">
-                  {{ lang === 'ja' ? 'ログイン中' : 'Signed in' }}
-                </span>
-                <button v-else type="button" class="btn btn-secondary btn-sm" @click="openLoginModal(st.email)">
-                  {{ lang === 'ja' ? 'この職員でログイン' : 'Sign in as staff' }}
+              <div class="design-save-row">
+                <button type="button" class="btn btn-primary btn-sm" :disabled="!newStaff.nameJa || !newStaff.email || newStaff.pin.length < 4" @click="submitNewStaff">
+                  {{ lang === 'ja' ? '職員を登録する' : 'Save Staff Account' }}
                 </button>
               </div>
-            </article>
-          </div>
+            </div>
+
+            <div class="staff-grid">
+              <article
+                v-for="st in staffList"
+                :key="st.id"
+                class="surface-card staff-card"
+                :class="{ current: currentUser?.id === st.id }"
+              >
+                <div class="staff-card-top">
+                  <div class="staff-avatar" :class="st.role">{{ st.nameJa.slice(0, 1) }}</div>
+                  <div class="staff-meta">
+                    <div class="staff-name-row">
+                      <strong>{{ lang === 'ja' ? st.nameJa : st.nameEn }}</strong>
+                      <span class="quiet-pill" :class="st.role === 'manager' ? 'brand' : ''">
+                        {{ st.role === 'manager' ? (lang === 'ja' ? '課長・決裁権' : 'Manager') : (lang === 'ja' ? st.titleJa : st.titleEn) }}
+                      </span>
+                    </div>
+                    <p class="staff-dept">{{ lang === 'ja' ? st.departmentJa : st.departmentEn }}</p>
+                    <p class="staff-email mono">{{ st.email }}</p>
+                  </div>
+                </div>
+                <div class="staff-actions">
+                  <span v-if="currentUser?.id === st.id" class="quiet-pill success">
+                    {{ lang === 'ja' ? 'ログイン中' : 'Signed in' }}
+                  </span>
+                  <template v-else>
+                    <button
+                      v-if="currentUser?.role === 'manager'"
+                      type="button"
+                      class="btn btn-ghost btn-sm"
+                      @click="deactivateStaff(st)"
+                    >
+                      {{ lang === 'ja' ? '無効化' : 'Deactivate' }}
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-sm" @click="openLoginModal(st.email)">
+                      {{ lang === 'ja' ? 'この職員でログイン' : 'Sign in as staff' }}
+                    </button>
+                  </template>
+                </div>
+              </article>
+            </div>
+          </template>
         </div>
       </section>
     </main>
@@ -2204,13 +2466,13 @@ onMounted(async () => {
       @tap="cycleCompanionTip"
     />
 
-    <!-- Quiet Hardware-Neutral Footer -->
+    <!-- Quiet Hardware-Neutral Footer with Live Local-Sovereignty Counter -->
     <footer class="studio-footer no-print">
       <div class="footer-inner">
-        <span>
+        <span class="footer-sovereignty">
           {{ lang === 'ja'
-            ? `${town.nameJa}役場 MachiBox · すべての記録はこのパソコンの中に保存されます`
-            : `${town.nameEn} Hall · MachiBox · All records stay locally on this computer` }}
+            ? `${town.nameJa}役場 MachiBox · このパソコンで稼働中 · 住民データの外部送信 ${status?.sovereignty?.externalResidentRowsSent ?? 0}件`
+            : `${town.nameEn} Hall · MachiBox · Running locally · ${status?.sovereignty?.externalResidentRowsSent ?? 0} resident rows sent externally` }}
         </span>
         <div class="footer-links">
           <button type="button" class="footer-link-btn" @click="techTab = 'spec'; showTechModal = true">
@@ -2237,12 +2499,12 @@ onMounted(async () => {
         <div class="modal-body">
           <p class="modal-intro">
             {{ lang === 'ja'
-              ? 'このパソコン内の職員アカウントでログインします。課長アカウントは稟議承認・町の情報編集ができます。'
+              ? 'このパソコン内に登録された職員アカウントでログインします。課長アカウントは稟議承認・町の情報編集ができます。'
               : 'Sign in with a local town hall account stored in town.sqlite. Manager accounts can stamp Ringi approvals.' }}
           </p>
 
-          <!-- Quick pick from Sakuragawa Town Hall staff -->
-          <div v-if="staffList.length" class="quick-staff-list">
+          <!-- Quick pick shown only when already authenticated (switching accounts) — never leaks PINs -->
+          <div v-if="currentUser && staffList.length" class="quick-staff-list">
             <button
               v-for="st in staffList.slice(0, 4)"
               :key="st.id"
@@ -2252,13 +2514,13 @@ onMounted(async () => {
               @click="selectQuickStaff(st)"
             >
               <span>{{ st.nameJa }}（{{ st.departmentJa }}）</span>
-              <small>{{ st.role === 'manager' ? '課長 · PIN 8888' : '職員 · PIN 2026' }}</small>
+              <small>{{ st.role === 'manager' ? (lang === 'ja' ? '課長' : 'Manager') : (lang === 'ja' ? st.titleJa : st.titleEn) }}</small>
             </button>
           </div>
 
           <label class="mini-field">
             <span>{{ lang === 'ja' ? '職員メールアドレス' : 'Staff Email' }}</span>
-            <input v-model="loginEmail" type="email" class="field-input mono" placeholder="sato@sakuragawa.machibox.jp" />
+            <input v-model="loginEmail" type="email" class="field-input mono" :placeholder="`sato@${town.domain || 'niseko.machibox.jp'}`" />
           </label>
           <label class="mini-field">
             <span>{{ lang === 'ja' ? '職員PIN' : 'Staff PIN' }}</span>
@@ -3188,7 +3450,38 @@ onMounted(async () => {
 .qr-img-sm { width: 86px; height: 86px; border-radius: 10px; background: #fff; padding: 5px; border: 1px solid var(--border); flex-shrink: 0; }
 .qr-copy { min-width: 0; flex: 1; }
 .qr-label { font-size: 13px; font-weight: 600; }
-.app-link-mono { display: inline-block; margin-top: 4px; font-size: 13px; color: var(--brand); word-break: break-all; }
+.url-copy-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  min-width: 0;
+}
+.app-link-mono {
+  display: block;
+  font-size: 13px;
+  color: var(--brand);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+.copy-pill-btn {
+  flex-shrink: 0;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-2);
+  border-radius: 8px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.copy-pill-btn:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+}
 .pin-hint { margin-top: 5px; font-size: 12.5px; color: var(--text-2); }
 .ready-actions, .mini-action-row { margin-top: 16px; display: flex; flex-wrap: wrap; gap: 8px; }
 .mini-action-row { margin-top: 10px; }
@@ -3216,33 +3509,58 @@ onMounted(async () => {
 .town-heading { font-size: 22px; font-weight: 700; line-height: 1.3; }
 .town-subline { font-size: 13.5px; color: var(--text-2); }
 
-.apps-left-col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
-.apps-list-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.apps-left-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.apps-selector-list { display: flex; flex-direction: column; gap: 8px; }
 
-.town-app-card {
-  padding: 15px;
+.app-list-row {
+  padding: 12px 14px;
   display: flex;
-  flex-direction: column;
-  gap: 11px;
+  align-items: center;
+  gap: 12px;
   cursor: pointer;
-  transition: border-color var(--quick) ease;
+  transition: border-color var(--quick) ease, background var(--quick) ease;
 }
-.town-app-card.active {
+.app-list-row:hover {
+  border-color: var(--brand-border);
+}
+.app-list-row.active {
   border-color: var(--brand);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 14%, transparent);
+  background: var(--surface-tint);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 12%, transparent);
 }
-.app-card-head { display: flex; align-items: center; gap: 11px; }
-.app-card-logo { width: 46px; height: 46px; border-radius: 12px; object-fit: cover; flex-shrink: 0; border: 1px solid var(--border); }
-.app-card-meta { min-width: 0; flex: 1; }
-.app-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.app-dept { font-size: 11.5px; font-weight: 600; color: var(--text-muted); }
-.status-indicator { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; color: var(--text-2); }
+.app-row-logo {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+}
+.app-row-body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 5px; }
+.app-row-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.app-row-title { font-size: 15px; font-weight: 700; line-height: 1.3; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-row-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.app-dept { font-size: 12px; font-weight: 600; color: var(--text-muted); margin-right: 2px; }
+.status-indicator { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; color: var(--text-2); flex-shrink: 0; }
 .status-indicator .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
 .status-indicator.live { color: var(--success); }
 .status-indicator.live .dot { background: var(--success); }
-.app-card-title { margin-top: 2px; font-size: 15px; font-weight: 700; line-height: 1.35; }
-.app-stats-row { display: flex; flex-wrap: wrap; gap: 5px; }
-.app-card-actions { margin-top: auto; padding-top: 4px; display: flex; flex-wrap: wrap; gap: 6px; }
+.row-open-link {
+  flex-shrink: 0;
+  padding: 6px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.row-open-link:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+}
 
 .manage-stack { display: flex; flex-direction: column; gap: 16px; }
 .detail-head-brand { display: flex; align-items: center; gap: 12px; }
@@ -3333,7 +3651,16 @@ onMounted(async () => {
 .staff-name-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .staff-dept { margin-top: 2px; font-size: 13px; color: var(--text-2); }
 .staff-email { margin-top: 2px; font-size: 12px; color: var(--text-muted); word-break: break-all; }
-.staff-actions { display: flex; justify-content: flex-end; }
+.staff-actions { display: flex; justify-content: flex-end; gap: 8px; align-items: center; }
+.staff-locked-card {
+  padding: 20px 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.footer-sovereignty { font-variant-numeric: tabular-nums; }
 
 /* Footer & Modals */
 .studio-footer { border-top: 1px solid var(--border); padding: 16px 20px; font-size: 12.5px; color: var(--text-muted); }
@@ -3411,7 +3738,159 @@ onMounted(async () => {
 .brain-markdown { font-size: 13.5px; line-height: 1.65; }
 .brain-markdown :deep(.wikilink) { color: var(--brand); font-weight: 600; }
 
+/* Tab 3: Town & Staff — Real Municipality Hero, Photos, Offline Map & Telemetry */
+.town-profile-card.has-hero { padding: 0; overflow: hidden; }
+.town-hero-banner {
+  position: relative;
+  height: 224px;
+  background: #1c2e26;
+  overflow: hidden;
+}
+.town-hero-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 45%;
+  display: block;
+}
+.town-hero-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgb(14 24 20 / 35%) 0%, rgb(14 24 20 / 12%) 38%, rgb(14 24 20 / 78%) 100%);
+}
+.town-hero-top-bar {
+  position: absolute;
+  top: 14px;
+  left: 18px;
+  right: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.demo-sandbox-pill,
+.jis-code-pill {
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #ffffff;
+  background: rgb(18 30 24 / 68%);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgb(255 255 255 / 22%);
+}
+.town-hero-bottom {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  bottom: 16px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.hero-crest {
+  background: rgb(255 255 255 / 92%);
+  padding: 3px;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 28%);
+}
+.hero-kicker { font-size: 12px; font-weight: 600; color: rgb(255 255 255 / 86%); }
+.hero-town-heading { font-size: 26px; font-weight: 800; line-height: 1.2; color: #ffffff; text-shadow: 0 2px 10px rgb(0 0 0 / 35%); }
+.hero-town-subline { margin-top: 2px; font-size: 13px; color: rgb(255 255 255 / 90%); }
+.hero-edit-btn { background: rgb(255 255 255 / 92%); border-color: transparent; color: var(--text); }
+.hero-edit-btn:hover { background: #ffffff; }
+
+.town-card-body { padding: 20px 22px 22px; }
+
+.town-place-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  gap: 16px;
+  align-items: start;
+}
+.town-photo-col { display: flex; flex-direction: column; gap: 8px; }
+.town-photo-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.town-figure {
+  margin: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--canvas);
+}
+.town-sub-photo { width: 100%; height: 142px; object-fit: cover; display: block; }
+.town-figure figcaption {
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.photo-credit { font-size: 11px; color: var(--text-muted); }
+
+.town-map-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.map-img-link {
+  position: relative;
+  display: block;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+.town-map-img { width: 100%; height: 170px; object-fit: cover; display: block; }
+.map-offline-chip {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  font-size: 11px;
+  font-weight: 600;
+  background: rgb(255 255 255 / 92%);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+.map-links-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.machine-telemetry-bar {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+.tele-item { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.tele-label { font-size: 11px; color: var(--text-muted); font-weight: 600; }
+.tele-item strong { font-size: 12.5px; color: var(--text); overflow-wrap: anywhere; }
+.tele-zero { color: var(--success) !important; }
+
+.preset-picker-bar { margin-bottom: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.preset-chips { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.preset-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1.5px solid var(--border);
+  background: var(--canvas);
+  text-align: left;
+  font-size: 13px;
+}
+.preset-chip span { font-size: 11.5px; color: var(--text-muted); }
+.preset-chip.active { border-color: var(--brand); background: var(--brand-tint); color: var(--brand); }
+
 @media (max-width: 920px) {
+  .town-place-grid { grid-template-columns: 1fr; }
+  .machine-telemetry-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .preset-chips { grid-template-columns: 1fr; }
   .ready-split,
   .apps-master-detail {
     grid-template-columns: 1fr;

@@ -2,7 +2,7 @@
  * Strict validator for civic-spec.json ("AI writes the spec; MachiBox owns the hardened runtime").
  */
 
-const ALLOWED_TYPES = new Set(['text', 'date', 'tel', 'email', 'number', 'boolean', 'select']);
+const ALLOWED_TYPES = new Set(['text', 'date', 'tel', 'email', 'number', 'boolean', 'select', 'photo']);
 const ALLOWED_PII = new Set(['none', 'name', 'phone', 'address', 'postal', 'birthdate', 'email', 'sensitive_health']);
 const ALLOWED_VISIBILITY = new Set(['public', 'masked', 'district_only', 'clerk_only']);
 const ALLOWED_THEMES = new Set(['civic-paper', 'field-contrast', 'warm-town']);

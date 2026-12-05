@@ -1,11 +1,10 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue';
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 
 /**
  * Quiet, contextual floating Machibako companion (bottom-right).
- * Appears automatically once the clerk scrolls down or works inside
- * creation steps / Your Apps / Town & Staff so Machibako stays beside you
- * instead of staying stuck at the top of the page.
+ * Starts collapsed as a compact 52px avatar pill so it NEVER obscures
+ * the phone preview or card actions; expands cleanly on click.
  */
 const props = defineProps({
   pose: { type: String, default: 'happy' },
@@ -17,7 +16,8 @@ const props = defineProps({
 const emit = defineEmits(['tap']);
 
 const scrolledPastTop = ref(false);
-const minimized = ref(false);
+const minimized = ref(true);
+const hasUnread = ref(false);
 
 const POSE_SRC = {
   desk: '/mascots/machibako-desk.png',
@@ -31,8 +31,26 @@ const POSE_SRC = {
 const visible = computed(() => props.alwaysShow || scrolledPastTop.value);
 const src = computed(() => POSE_SRC[props.pose] || POSE_SRC.happy);
 
+watch(
+  () => props.say,
+  (next, prev) => {
+    if (next && next !== prev && minimized.value) {
+      hasUnread.value = true;
+    }
+  }
+);
+
+function handleAvatarClick() {
+  if (minimized.value) {
+    minimized.value = false;
+    hasUnread.value = false;
+  } else {
+    emit('tap');
+  }
+}
+
 function onScroll() {
-  scrolledPastTop.value = window.scrollY > 190;
+  scrolledPastTop.value = window.scrollY > 220;
 }
 
 onMounted(() => {
@@ -66,11 +84,12 @@ onUnmounted(() => {
         type="button"
         class="dock-avatar-btn"
         :title="minimized
-          ? (lang === 'ja' ? 'まちばこを開く' : 'Show Machibako')
+          ? (lang === 'ja' ? 'まちばこのヒントを開く' : 'Open Machibako tip')
           : (lang === 'ja' ? 'まちばこにひとこと聞く' : 'Ask Machibako')"
-        @click="minimized ? (minimized = false) : emit('tap')"
+        @click="handleAvatarClick"
       >
         <img :src="src" alt="Machibako companion" class="dock-avatar" />
+        <span v-if="minimized && hasUnread && say" class="unread-dot" aria-hidden="true"></span>
       </button>
     </aside>
   </Transition>
@@ -137,10 +156,11 @@ onUnmounted(() => {
 
 .dock-avatar-btn {
   pointer-events: auto;
-  width: 58px;
-  height: 58px;
+  position: relative;
+  width: 52px;
+  height: 52px;
   padding: 4px;
-  border-radius: 18px;
+  border-radius: 16px;
   border: 1px solid var(--border-strong);
   background: var(--surface);
   box-shadow: 0 6px 20px -8px rgb(20 35 28 / 28%);
@@ -156,9 +176,20 @@ onUnmounted(() => {
 }
 
 .dock-avatar {
-  width: 48px;
-  height: 48px;
+  width: 42px;
+  height: 42px;
   object-fit: contain;
+}
+
+.unread-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--brand);
+  border: 2px solid var(--surface);
 }
 
 .dock-enter-active,
