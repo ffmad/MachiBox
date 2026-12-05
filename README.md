@@ -18,7 +18,7 @@ npm run verify      # Runs all 8 hardened E2E verification gates (~3s)
 npm run start       # Launches MachiBox at http://localhost:3150
 ```
 
-Open **`http://localhost:3150`** in your browser. *(Demo Clerk PIN for newly provisioned sample apps: `2026` — stored as a SHA-256 hash on disk and never exposed in public API responses or the public PWA UI.)*
+Open **`http://localhost:3150`** in your browser. *(Demo PINs for local testing: Field Clerk PIN = `2026`, Manager Ringi Approval PIN = `8888` — strict separation of duties; both are SHA-256 hashed on disk and never exposed in public API responses or the public PWA UI.)*
 
 * **Zero-Key Replay Mode (Default when `.env` has no keys):** Every pipeline step—Kami-Excel parsing, local My Number check-digit refusal, isolated SQLite provisioning, 6 real HTTP & disk security probes (`RED → fix → 6/6 GREEN`), Ringi `承認` stamp deploy, standalone per-app PWA + QR code, `VACUUM INTO` shadow DB migration, and 1-click rollback—runs **100% locally** with clearly labeled Replay Mode for LLM calls.
 * **Live LLM Mode:** Copy `.env.example` to `.env` and add **any one** key (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY`), or paste a runtime key in the UI **Keys/QR** settings modal.
@@ -26,7 +26,7 @@ Open **`http://localhost:3150`** in your browser. *(Demo Clerk PIN for newly pro
   ```bash
   bash gbrain-engine/install.sh   # Installs official standalone gbrain binary + embedded PGLite
   npm run brain:index             # Keyless PGLite + Japanese CJK FTS + [[wikilinks]] graph
-  npm run brain:embed             # Optional: embeds all 145 chunks into PGLite pgvector HNSW (needs GEMINI or OPENAI key)
+  npm run brain:embed             # Optional: embeds ONLY municipal playbooks + schema headers (0 resident rows!) into PGLite pgvector HNSW (needs GEMINI or OPENAI key)
   ```
   *(Without installing the binary, MachiBox automatically uses its built-in local Markdown + `[[wikilinks]]` graph fallback over `brain/`.)*
 * **Optional Private Phone PWA Install over HTTPS (Tailscale Serve):**
@@ -45,9 +45,9 @@ Open **`http://localhost:3150`** in your browser. *(Demo Clerk PIN for newly pro
 | **Local PII & My Number (`マイナンバー`) Refusal** | **100% Real** | Validates official 12-digit Modulo-11 check digit (`平成26年総務省令第85号`), including embedded free-text (`備考`) detection. Refuses My Number columns & redacts previews before anything touches disk (`prod.sqlite` or `meta.json`). **0 raw resident rows sent to cloud LLMs.** |
 | **Spec-Driven Hardened Runtime** | **100% Real** | Validated `civic-spec.json` (`server/spec-validator.mjs`) rendered by a fixed hardened Vue 3 PWA (`/a/:slug` with server-side dynamic PWA manifest injection) + dedicated `prod.sqlite`. Clerk PIN is SHA-256 hashed (`meta.json`), never returned in public APIs, verified against stored hash offline, and Service Worker never caches `/api/*`. |
 | **6 Real Security Probes & Auto-Harden** | **100% Real** | `server/redteam.mjs`: (1) `AUTH_BYPASS` (401), (2) `PII_LEAK` (dynamic diff against ALL real DB PII values + `clerkPin` absence), (3) `SEARCH_ORACLE` (public `?search=` restricted to public columns only), (4) `MY_NUMBER_ZERO` (direct `prod.sqlite` + `meta.json` scan), (5) `PIN_BRUTE_FORCE` (HTTP `429` lockout after 5 wrong PINs), (6) `AUDIT_AND_CSP` (real `audit.sqlite` append + CSP `'self'`). |
-| **Ringi / Kairan (`稟議書`) Deploy Gate** | **100% Real** | Staging apps refuse normal traffic (`HTTP 403`) until `POST /api/factory/approve/:slug` verifies `6/6` probes GREEN, writes `ringi.json` + snapshot, stamps animated `承認` in the 3-slot Kairan grid, and flips `status: live`. |
-| **Day-2 Shadow Migration, Immutable Audit & Rollback** | **100% Real** | Clones `prod.sqlite` via `VACUUM INTO shadow.sqlite`, validates strict additive `ALTER TABLE` allowlist, proves `0 rows lost`, applies + re-probes on `承認`, rolls back DB + spec monotonically while preserving a **separate append-only `audit.sqlite`**. |
-| **`garrytan/gbrain` + PGLite Municipal Brain** | **100% Real** | 17 tracked Markdown files (`12 use-cases/`, `4 regulations/`, `index.md`) indexed into embedded PGLite (`17 pages`, `145 chunks`, `66 [[wikilinks]]`, `99 tags`; `145/145 pgvector` when `brain:embed` is run) with live backlinks & graph modal. Runtime app logs in `brain/apps/` are gitignored. |
+| **Ringi / Kairan (`稟議書`) Deploy Gate** | **100% Real** | Staging apps refuse normal traffic (`HTTP 403`) until `POST /api/factory/approve/:slug` verifies the separate **Manager PIN (`X-Manager-Pin`)** + `6/6` probes GREEN, writes `ringi.json` + snapshot, stamps animated `承認` in the 3-slot Kairan grid, and flips `status: live`. |
+| **Day-2 Shadow Migration, Conflict-Safe Offline Sync & Rollback** | **100% Real** | Clones `prod.sqlite` via `VACUUM INTO shadow.sqlite`, verifies `0 rows lost` **and** PII masking of newly added columns, requires Manager PIN to apply, blocks stale offline replays from downgrading `避難完了`/`要緊急支援`, and performs **non-destructive 1-click Rollback** (reverts schema while keeping 100% of field rescue updates + separate append-only `audit.sqlite`). |
+| **`garrytan/gbrain` + PGLite Municipal Brain** | **100% Real** | 17 tracked Markdown files (`12 use-cases/`, `4 regulations/`, `index.md`) indexed into embedded PGLite (`17 pages`, `145 chunks`, `66 [[wikilinks]]`, `99 tags`). Only municipal playbooks + anonymized schema headers are ever embedded—**zero resident rows**—and keyless local fallback works out of the box. |
 | **Sovereign Export & Offsite Backups** | **Real JSON + Local SQLite** | `GET /api/apps/:slug/export` exports `summary`, `spec` (PIN-free), `auditLog`, and `records` (masked publicly, or full with `X-Clerk-Pin`). Local snapshots live in `data/apps/<slug>/history/vN/snapshot.sqlite`; for real town halls, copy `data/apps/<slug>/` to encrypted USB or a second box. |
 
 ---

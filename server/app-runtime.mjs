@@ -414,7 +414,14 @@ export function createRecord(slug, payload, { pin = '' } = {}) {
   }
 }
 
-export function updateRecord(slug, id, payload, { pin = '' } = {}) {
+const EVAC_STATUS_RANK = {
+  未確認: 0,
+  支援向かい中: 1,
+  避難完了: 2,
+  要緊急支援: 3, // Emergency ALWAYS wins in offline conflict resolution!
+};
+
+export function updateRecord(slug, id, payload, { pin = '', forceDowngrade = false } = {}) {
   const spec = getAppSpec(slug);
   if (!spec) return { status: 404, error: 'App not found' };
   const meta = getAppMeta(slug);
@@ -435,15 +442,40 @@ export function updateRecord(slug, id, payload, { pin = '' } = {}) {
 
   const db = openDb(dbPath(slug));
   try {
-    const setSql = entries.map(([k]) => `${ensureSafeIdentifier(k)} = ?`).join(', ');
-    const vals = entries.map(([, v]) => String(v ?? ''));
-    db.prepare(`UPDATE records SET ${setSql}, updated_at = datetime('now') WHERE id = ?`).run(...vals, Number(id));
+    const existing = db.prepare('SELECT * FROM records WHERE id = ?').get(Number(id));
+    if (!existing) return { status: 404, error: 'Record not found' };
+
+    let conflictProtected = false;
+    const filteredEntries = entries.filter(([k, newVal]) => {
+      if (k === 'evacuation_status' && !forceDowngrade) {
+        const curRank = EVAC_STATUS_RANK[String(existing[k] || '')];
+        const nextRank = EVAC_STATUS_RANK[String(newVal || '')];
+        if (curRank !== undefined && nextRank !== undefined && nextRank < curRank) {
+          conflictProtected = true;
+          return false; // Prevent stale offline replay from downgrading 避難完了 or 要緊急支援!
+        }
+      }
+      return true;
+    });
+
+    if (filteredEntries.length > 0) {
+      const setSql = filteredEntries.map(([k]) => `${ensureSafeIdentifier(k)} = ?`).join(', ');
+      const vals = filteredEntries.map(([, v]) => String(v ?? ''));
+      db.prepare(`UPDATE records SET ${setSql}, updated_at = datetime('now') WHERE id = ?`).run(...vals, Number(id));
+    }
 
     if (spec.security.enableAuditLog) {
-      appendAudit(slug, 'clerk-pin', 'UPDATE_RECORD', `Updated record #${id} (${entries.map(([k]) => k).join(', ')})`);
+      appendAudit(
+        slug,
+        'clerk-pin',
+        conflictProtected ? 'OFFLINE_CONFLICT_PROTECTED' : 'UPDATE_RECORD',
+        conflictProtected
+          ? `Protected record #${id}: blocked stale downgrade of evacuation_status from "${existing.evacuation_status}"`
+          : `Updated record #${id} (${filteredEntries.map(([k]) => k).join(', ')})`
+      );
     }
     const updated = db.prepare('SELECT * FROM records WHERE id = ?').get(Number(id));
-    return { status: 200, record: updated };
+    return { status: 200, record: updated, conflictProtected };
   } finally {
     db.close();
   }
@@ -587,11 +619,20 @@ export function testShadowMigration(slug, plan) {
     shadowDb.close();
   }
 
+  // Verify PII privacy masking on the newly added column on shadow DB BEFORE approval!
+  const addedFieldSpec = candidateSpec.fields[candidateSpec.fields.length - 1];
+  const publicPreviewOfNewCol = maskValueByPolicy('車椅子あり（2名介助）', addedFieldSpec);
+  const shadowPrivacyProtected =
+    addedFieldSpec.pii === 'none' || !publicPreviewOfNewCol.includes('車椅子あり');
+
   return {
-    passed: rowsBefore === rowsAfter,
+    passed: rowsBefore === rowsAfter && shadowPrivacyProtected,
     rowsBefore,
     rowsAfter,
     rowsLost: Math.max(0, rowsBefore - rowsAfter),
+    shadowPrivacyProtected,
+    addedFieldVisibility: addedFieldSpec.publicVisibility,
+    publicPreviewOfNewCol,
     shadowDbPath: shadowFile,
     sampleMigratedValue: sampleValue,
     sqlStatements: sqlCheck.statements,
@@ -621,10 +662,13 @@ export function applyShadowMigration(slug, { plan, approverName = '佐藤 課長
   createSnapshot(slug, prevSnap);
   fs.writeFileSync(path.join(historyDir(slug), `v${prevVersion}`, 'spec.json'), JSON.stringify(currentSpec, null, 2));
 
-  // Apply verified additive SQL statements to prod.sqlite
+  // Apply verified additive SQL statements to prod.sqlite (idempotent if column already exists from prior rollback)
   const db = openDb(dbPath(slug));
   try {
+    const existingCols = new Set(db.prepare('PRAGMA table_info(records)').all().map((c) => c.name));
     for (const stmt of shadowResult.sqlStatements) {
+      const m = stmt.match(/ADD\s+COLUMN\s+([a-z][a-z0-9_]{0,40})/i);
+      if (m && existingCols.has(m[1])) continue;
       db.exec(stmt);
     }
   } finally {
@@ -671,7 +715,10 @@ export function applyShadowMigration(slug, { plan, approverName = '佐藤 課長
 }
 
 /**
- * 1-Click Rollback: restores prod.sqlite + spec.json atomically while PRESERVING immutable audit.sqlite!
+ * Non-Destructive 1-Click Rollback ("Rollback NEVER loses field rescue updates!"):
+ * Because MachiBox enforces strictly additive schema migrations (ALTER TABLE ADD COLUMN),
+ * rolling back reverts civic-spec.json to v<targetVersion> (hiding the new column immediately)
+ * while KEEPING prod.sqlite live resident/rescue updates AND immutable audit.sqlite 100% intact!
  */
 export function rollbackApp(slug, targetVersion, approverName = '佐藤 課長（防災福祉課）') {
   const spec = getAppSpec(slug);
@@ -683,32 +730,25 @@ export function rollbackApp(slug, targetVersion, approverName = '佐藤 課長�
   }
 
   const vDir = path.join(historyDir(slug), `v${vNum}`);
-  const snapFile = path.join(vDir, 'snapshot.sqlite');
   const oldSpecFile = path.join(vDir, 'spec.json');
-  if (!fs.existsSync(snapFile) || !fs.existsSync(oldSpecFile)) {
-    throw new Error(`Rollback snapshot v${vNum} not found`);
+  if (!fs.existsSync(oldSpecFile)) {
+    throw new Error(`Rollback spec v${vNum} not found`);
   }
 
-  for (const suffix of ['', '-wal', '-shm']) {
-    const p = `${dbPath(slug)}${suffix}`;
-    if (fs.existsSync(p)) fs.unlinkSync(p);
-  }
-  fs.copyFileSync(snapFile, dbPath(slug));
   const restoredSpec = JSON.parse(fs.readFileSync(oldSpecFile, 'utf8'));
   fs.writeFileSync(specPath(slug), JSON.stringify(restoredSpec, null, 2), 'utf8');
 
-  // Append rollback event into SEPARATE immutable audit.sqlite (prior v2 audit entries remain intact!)
   appendAudit(
     slug,
     approverName,
     'ROLLBACK_EXECUTED',
-    `Rolled back prod.sqlite + spec from v${currentVersion} → v${vNum} (immutable audit.sqlite preserved)`
+    `Rolled back schema spec from v${currentVersion} → v${vNum} (zero resident/rescue data lost; immutable audit.sqlite preserved)`
   );
 
   const meta = getAppMeta(slug);
   meta.lastRollbackAt = new Date().toISOString();
   saveAppMeta(slug, meta);
 
-  recordAppInBrain(slug, restoredSpec, `Rolled back from v${currentVersion} to v${vNum}`);
+  recordAppInBrain(slug, restoredSpec, `Non-destructive rollback v${currentVersion} → v${vNum} (0 resident updates lost)`);
   return getAppSummary(slug);
 }

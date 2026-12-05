@@ -23,6 +23,7 @@ import {
   getAppSummary,
   sanitizeSpecForClient,
   verifyClerkPin,
+  hashPin,
   provisionApp,
   updateAppSpec,
   approveAndPublishApp,
@@ -39,6 +40,15 @@ import { runRedTeamProbes } from './redteam.mjs';
 const PORT = Number(process.env.PORT || 3150);
 let runtimePublicUrl = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
 let forceReplayMode = false;
+
+// Separation of Duties: Manager Approver PIN (課長決裁PIN) is distinct from Field Clerk PIN (2026)!
+const MANAGER_PIN_HASH = hashPin(process.env.MANAGER_PIN || '8888');
+const MANAGER_NAME_BY_ROLE = process.env.MANAGER_NAME || '佐藤 課長（防災福祉課）';
+
+function verifyManagerRequest(req) {
+  const pin = String(req.headers['x-manager-pin'] || '');
+  return hashPin(pin) === MANAGER_PIN_HASH;
+}
 
 // Ephemeral in-memory staging sessions for uploaded/parsed spreadsheets (local only, never sent to cloud)
 const importSessions = new Map();
@@ -227,7 +237,7 @@ export function createServer(options = {}) {
       if (origin === 'http://localhost:5173' || origin === 'http://127.0.0.1:5173') {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Clerk-Pin');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Clerk-Pin, X-Manager-Pin');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
       }
       if (method === 'OPTIONS') {
@@ -266,6 +276,9 @@ export function createServer(options = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/settings') {
+        if (!verifyManagerRequest(req)) {
+          return sendJson(res, 401, { error: 'Manager approval PIN required to modify City Hall settings (課長決裁PINが必要です)' });
+        }
         const body = await readJsonBody(req);
         if (typeof body.publicUrl === 'string') runtimePublicUrl = body.publicUrl.trim().replace(/\/$/, '');
         if (typeof body.forceReplay === 'boolean') forceReplayMode = body.forceReplay;
@@ -440,9 +453,12 @@ export function createServer(options = {}) {
         });
       }
 
-      // === Step 5: Ringi / Kairan Approval Gate (Hanko 承認 Stamp -> Publish Live + QR) ===
+      // === Step 5: Ringi / Kairan Approval Gate (Requires Manager PIN -> Hanko 承認 Stamp -> Publish Live + QR) ===
       const approveMatch = pathname.match(/^\/api\/factory\/approve\/([a-z0-9-]+)$/);
       if (method === 'POST' && approveMatch) {
+        if (!verifyManagerRequest(req)) {
+          return sendJson(res, 401, { error: 'Invalid Manager PIN — 課長の決裁PINが必要です (Separation of Duties)' });
+        }
         const slug = approveMatch[1];
         const body = await readJsonBody(req);
         const probeReport = await runRedTeamProbes(slug, internalBase, { resetRateLimitFn: clearPinFailures });
@@ -453,8 +469,8 @@ export function createServer(options = {}) {
           });
         }
         const summary = approveAndPublishApp(slug, {
-          approverName: body.approverName || '佐藤 課長（防災福祉課）',
-          ringiSummary: body.ringiSummary || '全4項目のセキュリティ検証合格を確認し、役場Mac Miniへの公開を承認',
+          approverName: MANAGER_NAME_BY_ROLE,
+          ringiSummary: body.ringiSummary || '全6項目のセキュリティ検証合格を確認し、役場Mac Miniへの公開を承認',
           probeReport,
         });
 
@@ -628,6 +644,9 @@ export function createServer(options = {}) {
             rowsBefore: shadowResult.rowsBefore,
             rowsAfter: shadowResult.rowsAfter,
             rowsLost: shadowResult.rowsLost,
+            shadowPrivacyProtected: shadowResult.shadowPrivacyProtected,
+            addedFieldVisibility: shadowResult.addedFieldVisibility,
+            publicPreviewOfNewCol: shadowResult.publicPreviewOfNewCol,
             sampleMigratedValue: shadowResult.sampleMigratedValue,
             specDiff: shadowResult.specDiff,
           },
@@ -636,13 +655,16 @@ export function createServer(options = {}) {
 
       const day2ApplyMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/day2\/apply$/);
       if (method === 'POST' && day2ApplyMatch) {
+        if (!verifyManagerRequest(req)) {
+          return sendJson(res, 401, { error: 'Manager PIN required to stamp 承認 & apply Day-2 migration (課長決裁PINが必要です)' });
+        }
         const slug = day2ApplyMatch[1];
         const body = await readJsonBody(req);
         if (!body.plan) return sendJson(res, 400, { error: 'Migration plan is required' });
         const prevVer = getAppSpec(slug)?.version || 1;
         const applied = applyShadowMigration(slug, {
           plan: body.plan,
-          approverName: body.approverName || '佐藤 課長（防災福祉課）',
+          approverName: MANAGER_NAME_BY_ROLE,
         });
         const probeReport = await runRedTeamProbes(slug, internalBase, { resetRateLimitFn: clearPinFailures });
         if (!probeReport.allPassed) {
@@ -662,9 +684,12 @@ export function createServer(options = {}) {
 
       const rollbackMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/rollback$/);
       if (method === 'POST' && rollbackMatch) {
+        if (!verifyManagerRequest(req)) {
+          return sendJson(res, 401, { error: 'Manager PIN required to roll back production schema (課長決裁PINが必要です)' });
+        }
         const slug = rollbackMatch[1];
         const body = await readJsonBody(req);
-        const summary = rollbackApp(slug, body.targetVersion, body.approverName || '佐藤 課長（防災福祉課）');
+        const summary = rollbackApp(slug, body.targetVersion, MANAGER_NAME_BY_ROLE);
         return sendJson(res, 200, {
           summary,
           spec: sanitizeSpecForClient(getAppSpec(slug)),

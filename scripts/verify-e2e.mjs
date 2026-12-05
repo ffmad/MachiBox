@@ -21,10 +21,19 @@ const TEST_PORT = 3456;
 process.env.PORT = String(TEST_PORT);
 const BASE = `http://127.0.0.1:${TEST_PORT}`;
 
-async function post(p, body = {}) {
+async function post(p, body = {}, headers = {}) {
   const res = await fetch(`${BASE}${p}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  });
+  return { status: res.status, data: await res.json() };
+}
+
+async function patch(p, body = {}, headers = {}) {
+  const res = await fetch(`${BASE}${p}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
   });
   return { status: res.status, data: await res.json() };
@@ -42,9 +51,11 @@ const server = createServer({ port: TEST_PORT });
 await new Promise((resolve) => server.listen(TEST_PORT, '127.0.0.1', resolve));
 
 try {
-  console.log('=== MachiBox End-to-End Verification (8 Hardened Gates) ===');
+  console.log('=== MachiBox End-to-End Verification (9 Hardened Gates) ===');
 
-  await post('/api/settings', { forceReplay: true });
+  const unauthSet = await post('/api/settings', { forceReplay: true });
+  assert.equal(unauthSet.status, 401, 'Settings must require Manager PIN');
+  await post('/api/settings', { forceReplay: true }, { 'X-Manager-Pin': '8888' });
 
   // 1. Kami-Excel parse + local My Number refusal (incl. embedded free-text detection!)
   assert.equal(findEmbeddedMyNumbers('備考: 1234-5678-9018 確認済').length, 1, 'Embedded My Number detector must catch free-text 備考');
@@ -100,8 +111,10 @@ try {
   assert.equal(hardened.data.afterReport.allPassed, true, `Expected 6/6 GREEN, got: ${JSON.stringify(hardened.data.afterReport.probes.filter(p => !p.pass))}`);
   console.log(`[PASS 5/8] Auto-Harden patched civic-spec.json -> ALL 6/6 live HTTP probes GREEN (401 unauth, 0 PII/PIN leaks, 0 search oracle, 429 brute-force lockout, audit.sqlite append).`);
 
-  // 6. Ringi / Kairan Approval Gate -> Live Access + Zero clerkPin Leak + Dynamic Manifest!
-  const approved = await post(`/api/factory/approve/${slug}`, { approverName: '佐藤 課長' });
+  // 6. Ringi / Kairan Approval Gate (Requires SEPARATE Manager PIN 8888, rejects Clerk PIN 2026!)
+  const forgedApprove = await post(`/api/factory/approve/${slug}`, {}, { 'X-Manager-Pin': '2026' });
+  assert.equal(forgedApprove.status, 401, 'Clerk PIN must NOT be able to forge Manager 承認 stamp');
+  const approved = await post(`/api/factory/approve/${slug}`, {}, { 'X-Manager-Pin': '8888' });
   assert.equal(approved.status, 200);
   assert.equal(approved.data.summary.status, 'live');
   const pubRes = await get(`/api/apps/${slug}/public/records`);
@@ -118,9 +131,9 @@ try {
   assert.equal(expRes.status, 200);
   assert.equal(expRes.data.records.length, 20, 'Authenticated export pack must include all 20 records');
   assert.ok(!expRes.text.includes('clerkPin'), 'Export must not expose clerkPin');
-  console.log(`[PASS 6/8] Ringi 承認 live: 0 clerkPin leaked, ?pin= blocked, search oracle=0 rows, full export includes 20 records.`);
+  console.log(`[PASS 6/9] Ringi separation-of-duties (Manager PIN 8888 != Clerk PIN 2026), 0 clerkPin leaks, search oracle=0, full export=20 rows.`);
 
-  // 7. Day-2 VACUUM INTO Shadow Migration -> Apply v2 -> 1-Click Rollback v1 + Immutable audit.sqlite!
+  // 7. Day-2 VACUUM INTO Shadow Migration + Privacy Proof + Non-Destructive Rollback (preserves field rescue updates!)
   const d2Plan = await post(`/api/apps/${slug}/day2/plan`, {
     requestText: '車椅子介助（needs wheelchair）列を追加して',
   });
@@ -128,41 +141,51 @@ try {
   assert.equal(d2Plan.data.shadowResult.rowsBefore, 20);
   assert.equal(d2Plan.data.shadowResult.rowsAfter, 20);
   assert.equal(d2Plan.data.shadowResult.rowsLost, 0);
+  assert.equal(d2Plan.data.shadowResult.shadowPrivacyProtected, true, 'Shadow test must verify new sensitive field is masked from public');
 
-  const d2Apply = await post(`/api/apps/${slug}/day2/apply`, {
-    plan: d2Plan.data.plan,
-    approverName: '佐藤 課長',
-  });
+  const d2Apply = await post(`/api/apps/${slug}/day2/apply`, { plan: d2Plan.data.plan }, { 'X-Manager-Pin': '8888' });
   assert.equal(d2Apply.status, 200);
   assert.equal(d2Apply.data.summary.version, 2);
   assert.equal(d2Apply.data.probeReport.allPassed, true);
 
-  const rb = await post(`/api/apps/${slug}/rollback`, { targetVersion: 1 });
+  // Field responder marks resident #1 as 避難完了, then a stale offline client tries to replay 未確認 -> MUST BE BLOCKED!
+  const markRescued = await patch(`/api/apps/${slug}/records/1`, { evacuation_status: '避難完了' }, { 'X-Clerk-Pin': '2026' });
+  assert.equal(markRescued.status, 200);
+  assert.equal(markRescued.data.record.evacuation_status, '避難完了');
+  const staleReplay = await patch(`/api/apps/${slug}/records/1`, { evacuation_status: '未確認' }, { 'X-Clerk-Pin': '2026' });
+  assert.equal(staleReplay.status, 200);
+  assert.equal(staleReplay.data.conflictProtected, true, 'Stale offline replay must NOT downgrade 避難完了 to 未確認');
+  assert.equal(staleReplay.data.record.evacuation_status, '避難完了');
+  console.log(`[PASS 7/9] Offline conflict guard: blocked stale 未確認 replay from overwriting 避難完了!`);
+
+  // Now roll back schema v2 -> v1 and verify BOTH rescue status 避難完了 AND audit.sqlite survived!
+  const rb = await post(`/api/apps/${slug}/rollback`, { targetVersion: 1 }, { 'X-Manager-Pin': '8888' });
   assert.equal(rb.status, 200);
   assert.equal(rb.data.summary.version, 1);
   assert.equal(rb.data.summary.rowCount, 20);
-  // Verify separate immutable audit.sqlite PRESERVED the v2 migration entry even after rollback!
+  const afterRbRecords = await get(`/api/apps/${slug}/clerk/records`, { 'X-Clerk-Pin': '2026' });
+  const rec1AfterRb = afterRbRecords.data.records.find((r) => r.id === 1);
+  assert.equal(rec1AfterRb.evacuation_status, '避難完了', 'Non-destructive rollback MUST preserve field rescue updates!');
   assert.ok(
     rb.data.auditLog.some((a) => a.action === 'DAY2_MIGRATION_APPLIED'),
     'Immutable audit.sqlite must preserve v2 migration audit record after rollback!'
   );
-  // Verify monotonic version bump (re-migrating after rollback produces v3, never colliding with v2!)
   const d2PlanAfterRb = await post(`/api/apps/${slug}/day2/plan`, {
     requestText: '指定避難所（assigned shelter）列を追加して',
   });
   assert.equal(d2PlanAfterRb.data.shadowResult.specDiff.toVersion, 3, 'Post-rollback migration must use monotonic version v3');
-  console.log(`[PASS 7/8] Day-2 shadow migration (20/20, 0 lost) -> v2 -> Rollback v1 preserved immutable audit.sqlite & monotonic next v3!`);
+  console.log(`[PASS 8/9] Day-2 shadow migration (20/20, privacy verified) -> v2 -> Non-destructive Rollback v1 preserved 避難完了 + audit.sqlite + monotonic v3!`);
 
-  // 8. Server-side dynamic PWA manifest injection on /a/:slug
+  // 9. Server-side dynamic PWA manifest injection on /a/:slug
   const htmlRes = await get(`/a/${slug}`);
   if (fs.existsSync(path.resolve(process.cwd(), 'dist/index.html'))) {
     assert.ok(htmlRes.text.includes(`/api/apps/${slug}/manifest.webmanifest`), 'Server must inject per-app PWA manifest on /a/:slug');
-    console.log(`[PASS 8/8] Server-side dynamic PWA manifest injected on /a/${slug}.`);
+    console.log(`[PASS 9/9] Server-side dynamic PWA manifest injected on /a/${slug}.`);
   } else {
-    console.log(`[PASS 8/8] Skipping dist/index.html manifest check (run npm run build first).`);
+    console.log(`[PASS 9/9] Skipping dist/index.html manifest check (run npm run build first).`);
   }
 
-  console.log('\nALL 8 HARDENED VERIFICATION GATES PASSED.');
+  console.log('\nALL 9 HARDENED VERIFICATION GATES PASSED.');
 } finally {
   server.close();
   await closeGbrainClient();

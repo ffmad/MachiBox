@@ -58,6 +58,7 @@ const redteamBefore = ref(null);
 const hardenResult = ref(null);
 const activeProbeReport = computed(() => hardenResult.value?.afterReport || redteamBefore.value);
 const approverName = ref('佐藤 課長（防災福祉課）');
+const managerPin = ref('8888'); // Separation of duties: Manager PIN (8888) != Field Clerk PIN (2026)
 const approvalResult = ref(null);
 const stampedLive = ref(false);
 
@@ -595,10 +596,12 @@ async function stampAndApprove() {
     const slug = provisioned.value.spec.slug;
     const res = await fetch(`/api/factory/approve/${slug}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Manager-Pin': managerPin.value,
+      },
       body: JSON.stringify({
-        approverName: approverName.value,
-        ringiSummary: hardenResult.value?.summaryJa || '全4項目セキュリティ検証合格につき公開承認',
+        ringiSummary: hardenResult.value?.summaryJa || '全6項目セキュリティ検証合格につき公開承認',
       }),
     });
     const data = await res.json();
@@ -663,10 +666,12 @@ async function applyDay2Migration() {
   try {
     const res = await fetch(`/api/apps/${selectedAppSlug.value}/day2/apply`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Manager-Pin': managerPin.value,
+      },
       body: JSON.stringify({
         plan: day2PlanResult.value.plan,
-        approverName: approverName.value,
       }),
     });
     const data = await res.json();
@@ -695,8 +700,11 @@ async function triggerRollback(targetVersion) {
   try {
     const res = await fetch(`/api/apps/${selectedAppSlug.value}/rollback`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetVersion, approverName: approverName.value }),
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Manager-Pin': managerPin.value,
+      },
+      body: JSON.stringify({ targetVersion }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Rollback failed');
@@ -719,7 +727,10 @@ async function triggerRollback(targetVersion) {
 async function saveSettings() {
   const res = await fetch('/api/settings', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Manager-Pin': managerPin.value,
+    },
     body: JSON.stringify({
       publicUrl: settingsPublicUrl.value,
       forceReplay: settingsForceReplay.value,
@@ -1074,8 +1085,9 @@ onMounted(async () => {
                   <li>✅ {{ lang === 'ja' ? 'ネットワーク範囲：役場LAN / Tailscaleプライベート網限定（三層分離準拠）' : 'Network boundary: Town Hall LAN / private Tailnet default' }}</li>
                 </ul>
                 <div class="approver-row">
-                  <label>{{ lang === 'ja' ? '決裁者（承認者）：' : 'Approving Manager:' }}</label>
-                  <input v-model="approverName" class="approver-input" :disabled="stampedLive" />
+                  <label>{{ lang === 'ja' ? '課長 決裁PIN：' : 'Manager PIN:' }}</label>
+                  <input v-model="managerPin" type="password" inputmode="numeric" maxlength="8" class="approver-input pin-sm" :disabled="stampedLive" />
+                  <span class="muted-small">({{ approverName }})</span>
                   <button type="button" class="btn btn-outline btn-sm print-hide" @click="printRingi">
                     🖨️ {{ lang === 'ja' ? '稟議書を印刷' : 'Print Ringi' }}
                   </button>
@@ -1220,9 +1232,16 @@ onMounted(async () => {
                         ✅ {{ day2PlanResult.shadowResult.rowsAfter }} / {{ day2PlanResult.shadowResult.rowsBefore }}
                         {{ lang === 'ja' ? '件移行成功・データ消失 0件' : 'rows migrated · 0 lost' }}
                       </span>
+                      <span class="badge badge-green">
+                        🔒 {{ lang === 'ja' ? `公開画面保護: ${day2PlanResult.shadowResult.addedFieldVisibility}` : `Public Privacy: ${day2PlanResult.shadowResult.addedFieldVisibility}` }}
+                      </span>
                       <span class="badge badge-indigo">
                         v{{ day2PlanResult.shadowResult.specDiff.fromVersion }} → v{{ day2PlanResult.shadowResult.specDiff.toVersion }}
                       </span>
+                    </div>
+                    <div class="approver-row" style="margin: 8px 0;">
+                      <label>{{ lang === 'ja' ? '課長 決裁PIN：' : 'Manager PIN:' }}</label>
+                      <input v-model="managerPin" type="password" inputmode="numeric" maxlength="8" class="approver-input pin-sm" :disabled="day2Stamped" />
                     </div>
                     <code class="probe-cmd">{{ day2PlanResult.plan.sql }}</code>
                   </div>
@@ -2283,6 +2302,13 @@ onMounted(async () => {
   border: 1.5px solid var(--border-strong);
   border-radius: 8px;
   background: #fff;
+}
+
+.approver-input.pin-sm {
+  width: 96px;
+  text-align: center;
+  letter-spacing: 3px;
+  font-weight: 800;
 }
 
 .ringi-right {
