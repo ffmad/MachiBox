@@ -699,6 +699,7 @@ async function generateAiLogo(target = 'draft') {
 function appTypeBadgeLabel(ui) {
   const ja = lang.value === 'ja';
   const t = ui?.appType || 'care-tracker';
+  if (t === 'wildlife-radar') return ja ? 'ヒグマ・通学路警戒レーダー' : 'Wildlife & School-Route Radar';
   if (t === 'evacuation-command') return ja ? '避難・年齢コマンド画面' : 'Evacuation & Senior Command';
   if (t === 'care-tracker') return ja ? '巡回・経過日数ケア画面' : 'Care & Freshness Tracker';
   if (t === 'booking-board') return ja ? '施設・車両予約ボード' : 'Resource Booking Board';

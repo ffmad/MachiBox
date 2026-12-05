@@ -277,9 +277,14 @@ Real town districts: ${dList.join(' / ')}
 Relevant municipal context from town knowledge base: ${JSON.stringify((brainHits || []).slice(0, 3).map((b) => ({ title: b.title, category: b.category })))}
 
 Design a PURPOSE-BUILT municipal app blueprint (NOT a generic table!):
-1. Choose the best appType & interactive UI widgets in "ui" (e.g. "care-tracker" with a last-watered/last-visit date countdown & 1-tap "Log Now" button for park watering, patrols, or elder check-ins; "evacuation-command" with district progress board & age threshold stats for disaster/welfare rosters; "field-dispatch" for road/snow/wildlife reports; "booking-board" for halls/vehicles).
+1. Choose the best appType & interactive UI widgets in "ui":
+   - "wildlife-radar": for bear/boar/wildlife sightings & school-route alerts (includes active alert banner, 48h recency danger meter where today=RED alert, quartier danger board, 1-tap patrol safe check-in)
+   - "care-tracker": for park watering, periodic patrols, or elder check-ins (days-since-last-care overdue meter where today=GREEN, 2+ days=RED, 1-tap "Log Done Today")
+   - "evacuation-command": for disaster/welfare rosters (district progress board & 65+/75+/85+ senior cohort stats)
+   - "field-dispatch": for road/snow/streetlight repair reports
+   - "booking-board": for halls/facilities/town vehicles
 2. Tailor EVERY column slug, Japanese label, and starterRow value strictly to the user's request — NEVER copy park/garden labels into unrelated apps!
-3. For watering / patrol / check-in / delivery apps, ALWAYS include a real ISO "date" column (e.g. "last_watered" or "last_checked") with varied realistic dates between 2026-12-01 and 2026-12-05 (so some sites are done today and 2-3 sites are 2-4 days overdue!).
+3. For watering / patrol / check-in / delivery / wildlife sighting apps, ALWAYS include a real ISO "date" column (e.g. "last_watered", "sighted_date", or "last_checked") with varied realistic dates between 2026-12-01 and 2026-12-05 (so 1-2 items are today 2026-12-05 and others are 1-4 days ago!).
 4. Do NOT include a status column inside "columns" because "statusFieldLabel" is added automatically by the runtime.
 Output ONLY valid JSON:
 {
@@ -289,18 +294,19 @@ Output ONLY valid JSON:
   "departmentJa": "Matching Japanese town department",
   "departmentEn": "Matching English town department",
   "ui": {
-    "appType": "care-tracker | evacuation-command | field-dispatch | booking-board",
+    "appType": "wildlife-radar | care-tracker | evacuation-command | field-dispatch | booking-board",
     "heroSubtitleJa": "Short helpful Japanese subtitle describing what this app tracks",
     "heroSubtitleEn": "Short English subtitle",
     "primaryUnitJa": "箇所 | 名 | 件 | 施設",
-    "dateTrackerField": "slug of date column for elapsed-days tracking or null",
-    "dateTrackerLabelJa": "最終水やり | 最終訪問 | 確認日",
+    "dateTrackerField": "slug of date column (e.g. sighted_date or last_watered) or null",
+    "dateTrackerLabelJa": "最終水やり | 目撃日 | 最終訪問",
     "overdueDays": 2,
     "ageThreshold": 75,
-    "completedStatus": "Exact string from statusOptions meaning done/available",
-    "quickActionLabelJa": "1-tap action label e.g. 💧 今すぐ水やりを記録 or 🍱 配達・元気確認を記録",
+    "completedStatus": "Exact string from statusOptions meaning done/safe/available",
+    "urgentStatus": "Exact string from statusOptions meaning urgent/alert or null",
+    "quickActionLabelJa": "1-tap action label e.g. 🛡️ パトロール済・安全確認を記録 or 💧 今すぐ水やりを記録",
     "quickActionLabelEn": "1-tap action label in English",
-    "highlightField": "slug of main notes/plant/medical/slot column to spotlight on each card",
+    "highlightField": "slug of main alert/detail/plant/medical/slot column to spotlight on each card",
     "showDistrictBoard": true
   },
   "columns": [
@@ -472,27 +478,28 @@ Rules:
       ? live.json.statusOptions
       : ['未実施', '対応中', '完了', '要確認'];
     const rawUi = live.json.ui && typeof live.json.ui === 'object' ? live.json.ui : {};
-    const validTypes = new Set(['care-tracker', 'evacuation-command', 'field-dispatch', 'booking-board']);
+    const validTypes = new Set(['wildlife-radar', 'care-tracker', 'evacuation-command', 'field-dispatch', 'booking-board']);
     const colSlugs = new Set(verifiedColumns.map((c) => c.slug));
     const dateCol = verifiedColumns.find((c) => c.type === 'date' && c.pii !== 'birthdate')?.slug || null;
+    const inferredType = isBear ? 'wildlife-radar' : (dateCol ? 'care-tracker' : 'field-dispatch');
     const liveUi = {
-      appType: validTypes.has(rawUi.appType) ? rawUi.appType : (dateCol ? 'care-tracker' : 'field-dispatch'),
+      appType: validTypes.has(rawUi.appType) ? rawUi.appType : inferredType,
       heroSubtitleJa: String(rawUi.heroSubtitleJa || '').slice(0, 80),
       heroSubtitleEn: String(rawUi.heroSubtitleEn || '').slice(0, 100),
       primaryUnitJa: String(rawUi.primaryUnitJa || '件').slice(0, 6),
       dateTrackerField: colSlugs.has(rawUi.dateTrackerField) ? rawUi.dateTrackerField : dateCol,
-      dateTrackerLabelJa: String(rawUi.dateTrackerLabelJa || '最終記録').slice(0, 16),
+      dateTrackerLabelJa: String(rawUi.dateTrackerLabelJa || (isBear ? '目撃日' : '最終記録')).slice(0, 16),
       overdueDays: Math.max(1, Math.min(30, Number(rawUi.overdueDays) || 2)),
       ageThreshold: Math.max(50, Math.min(95, Number(rawUi.ageThreshold) || 75)),
-      completedStatus: statusOpts.includes(rawUi.completedStatus) ? rawUi.completedStatus : (statusOpts.find((s) => /完了|済|予約可/.test(s)) || statusOpts[2] || statusOpts[0]),
-      urgentStatus: statusOpts.find((s) => /乾燥|枯れ|緊急|要注意|要確認|不在/.test(s)) || null,
-      quickActionLabelJa: String(rawUi.quickActionLabelJa || '').slice(0, 32),
-      quickActionLabelEn: String(rawUi.quickActionLabelEn || '').slice(0, 40),
+      completedStatus: statusOpts.includes(rawUi.completedStatus) ? rawUi.completedStatus : (statusOpts.find((s) => !/受付済/.test(s) && /完了|安全確認|済|予約可/.test(s)) || statusOpts[2] || statusOpts[0]),
+      urgentStatus: (statusOpts.includes(rawUi.urgentStatus) ? rawUi.urgentStatus : statusOpts.find((s) => /乾燥|枯れ|緊急|警戒|要注意|要確認|不在/.test(s))) || null,
+      quickActionLabelJa: String(rawUi.quickActionLabelJa || (isBear ? '🛡️ パトロール済・安全確認を記録' : '')).slice(0, 32),
+      quickActionLabelEn: String(rawUi.quickActionLabelEn || (isBear ? '🛡️ Mark Patrol Verified Safe' : '')).slice(0, 40),
       highlightField: colSlugs.has(rawUi.highlightField) ? rawUi.highlightField : (verifiedColumns[2]?.slug || null),
       showDistrictBoard: rawUi.showDistrictBoard !== false,
     };
 
-    // Align starter row initial statuses with their generated care date (today -> completed, >=3d -> urgent)
+    // Align starter row initial statuses with their generated date!
     if (liveUi.dateTrackerField) {
       const todayIso = new Date().toISOString().slice(0, 10);
       const todayMs = Date.parse(`${todayIso}T00:00:00Z`);
@@ -501,9 +508,18 @@ Rules:
         const t = Date.parse(`${dStr}T00:00:00Z`);
         if (!Number.isNaN(t)) {
           const daysAgo = Math.max(0, Math.round((todayMs - t) / 86400000));
-          if (daysAgo === 0) r.evacuation_status = liveUi.completedStatus;
-          else if (daysAgo >= liveUi.overdueDays + 1 && liveUi.urgentStatus) r.evacuation_status = liveUi.urgentStatus;
-          else r.evacuation_status = statusOpts[0];
+          if (liveUi.appType === 'wildlife-radar') {
+            // Wildlife radar: TODAY = urgent alert, 1-2d = patrolling, 3+d = safe verified!
+            if (daysAgo === 0 && liveUi.urgentStatus) r.evacuation_status = liveUi.urgentStatus;
+            else if (daysAgo <= 1) r.evacuation_status = statusOpts.find((o) => /パトロール|確認中|対応中/.test(o)) || statusOpts[1] || statusOpts[0];
+            else if (daysAgo >= 3) r.evacuation_status = liveUi.completedStatus;
+            else r.evacuation_status = statusOpts[0];
+          } else {
+            // Care tracker: TODAY = completed, >=overdue+1 = urgent!
+            if (daysAgo === 0) r.evacuation_status = liveUi.completedStatus;
+            else if (daysAgo >= liveUi.overdueDays + 1 && liveUi.urgentStatus) r.evacuation_status = liveUi.urgentStatus;
+            else r.evacuation_status = statusOpts[0];
+          }
         }
       }
     }
@@ -614,16 +630,31 @@ Rules:
       mode: 'replay',
       provider: 'Replay Mode (zero-key deterministic)',
       slug: 'wildlife-watch',
-      titleJa: '桜川町 クマ・鳥獣出没見守りログ',
-      titleEn: 'Sakuragawa Town Wildlife & Bear Watch',
-      departmentJa: '農林環境課',
-      departmentEn: 'Forestry & Wildlife Division',
-      statusFieldLabel: '対応状況',
+      titleJa: `${townJa} ヒグマ・鳥獣出没見守りレーダー`,
+      titleEn: `${townEn} Bear & School-Route Watch`,
+      departmentJa: '農林・環境見守り課',
+      departmentEn: 'Forestry & Wildlife Safety',
+      statusFieldLabel: '警戒・対応状況',
       statusOptions: ['目撃受付', '現場パトロール中', '安全確認済', '要緊急警戒'],
+      ui: {
+        appType: 'wildlife-radar',
+        heroSubtitleJa: '通学路と山際のヒグマ出没・48時間警戒とパトロール進捗を即共有',
+        heroSubtitleEn: 'Live 48h bear alerts, school-route safety & neighborhood patrol log',
+        primaryUnitJa: '件',
+        dateTrackerField: 'sighted_date',
+        dateTrackerLabelJa: '目撃日',
+        overdueDays: 2,
+        completedStatus: '安全確認済',
+        urgentStatus: '要緊急警戒',
+        quickActionLabelJa: '🛡️ パトロール済・安全確認を記録',
+        quickActionLabelEn: '🛡️ Mark Patrol Verified Safe',
+        highlightField: 'animal_detail',
+        showDistrictBoard: true,
+      },
       columns: [
-        { slug: 'spot_name', label: '目撃地点・目印', type: 'text', pii: 'none', maskedSample: '山手小学校裏' },
-        { slug: 'district', label: '地区', type: 'text', pii: 'none', maskedSample: '第三地区' },
-        { slug: 'animal_detail', label: '頭数・様子', type: 'text', pii: 'none', maskedSample: '成獣1頭・山側へ移動' },
+        { slug: 'spot_name', label: '目撃地点・通学路', type: 'text', pii: 'none', maskedSample: `${townJa}小学校裏の林道` },
+        { slug: 'district', label: '地区', type: 'text', pii: 'none', maskedSample: dList[0] },
+        { slug: 'animal_detail', label: '頭数・様子（通学路への影響）', type: 'text', pii: 'none', maskedSample: '成獣1頭・山側へ移動' },
         { slug: 'sighted_date', label: '目撃日', type: 'date', pii: 'none', maskedSample: '2026-12-05' },
         { slug: 'reporter_name', label: '通報者氏名', type: 'text', pii: 'name', maskedSample: '佐** **' },
         { slug: 'phone_number', label: '通報者電話', type: 'tel', pii: 'phone', maskedSample: '090-****-0000' },

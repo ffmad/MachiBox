@@ -61,6 +61,24 @@ export function inferDefaultUiConfig(spec = {}) {
       showDistrictBoard: true,
     };
   }
+  if (/bear|wildlife|deer|boar|クマ|熊|ヒグマ|鳥獣/i.test(`${slug} ${title}`)) {
+    return {
+      appType: 'wildlife-radar',
+      heroSubtitleJa: '通学路と山際の目撃警戒・48時間アラートとパトロール進捗',
+      heroSubtitleEn: '48h wildlife sightings alert, school-route safety & patrol log',
+      primaryUnitJa: '件',
+      dateTrackerField: dateField?.slug || null,
+      dateTrackerLabelJa: dateField?.label || '目撃日',
+      overdueDays: 2,
+      ageThreshold: 75,
+      completedStatus: completedStatus || '安全確認済',
+      urgentStatus: urgentStatus || '要緊急警戒',
+      quickActionLabelJa: '🛡️ パトロール済・安全確認を記録',
+      quickActionLabelEn: '🛡️ Mark Patrol Verified Safe',
+      highlightField: noteField?.slug || fields[2]?.slug || null,
+      showDistrictBoard: true,
+    };
+  }
   if (/water|plant|park|flower|花|水やり|植栽|公園|見守|配食/i.test(`${slug} ${title}`) || dateField) {
     const isWater = /water|plant|flower|花|水やり|植栽|公園/i.test(`${slug} ${title}`);
     return {
@@ -610,6 +628,7 @@ function computeAppAnalytics(spec, allRows = []) {
   let ageSum = 0;
   let ageCount = 0;
   let todayCount = 0;
+  let recent48hCount = 0;
   let overdueCount = 0;
   let maxDaysAgo = 0;
   const statusCounts = {};
@@ -639,9 +658,14 @@ function computeAppAnalytics(spec, allRows = []) {
     }
 
     let isOverdue = false;
+    let isRecent48h = false;
     if (dateFieldSlug) {
       const days = calcDaysSinceIso(r[dateFieldSlug]);
       if (days === 0) todayCount++;
+      if (days !== null && days <= 1) {
+        isRecent48h = true;
+        recent48hCount++;
+      }
       if (days === null || days >= overdueDays) {
         isOverdue = true;
         overdueCount++;
@@ -652,7 +676,7 @@ function computeAppAnalytics(spec, allRows = []) {
     if (districtSlug && r[districtSlug]) {
       const dName = String(r[districtSlug]);
       if (!districtMap.has(dName)) {
-        districtMap.set(dName, { district: dName, total: 0, completed: 0, inProgress: 0, urgent: 0, over65: 0, over75: 0, over85: 0, overdueCount: 0 });
+        districtMap.set(dName, { district: dName, total: 0, completed: 0, inProgress: 0, urgent: 0, over65: 0, over75: 0, over85: 0, overdueCount: 0, recent48hCount: 0 });
       }
       const entry = districtMap.get(dName);
       entry.total++;
@@ -665,6 +689,7 @@ function computeAppAnalytics(spec, allRows = []) {
         if (age >= 85) entry.over85++;
       }
       if (isOverdue) entry.overdueCount++;
+      if (isRecent48h) entry.recent48hCount++;
     }
   }
 
@@ -696,6 +721,7 @@ function computeAppAnalytics(spec, allRows = []) {
       dateLabel: dateFieldObj?.label || ui.dateTrackerLabelJa || '最終記録',
       overdueDays,
       todayCount,
+      recent48hCount,
       overdueCount,
       maxDaysAgo,
     },

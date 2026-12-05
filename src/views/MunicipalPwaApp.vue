@@ -225,6 +225,26 @@ function recordCareFreshness(rec) {
   const raw = String(rec[dateTrackerField.value.slug] || '').trim();
   const days = calcDaysAgo(raw);
   const overdueDays = Number(appUi.value.overdueDays || 2);
+  if (appType.value === 'wildlife-radar') {
+    const st = statusField.value ? String(rec[statusField.value.slug] || '') : '';
+    const isSafe = /安全確認|完了/.test(st);
+    if (days === null) {
+      return { days: null, raw: '日付未記録', pct: 50, tone: 'warn', labelJa: '目撃日未記録', labelEn: 'Date not logged' };
+    }
+    if (isSafe) {
+      return { days, raw, pct: 100, tone: 'success', labelJa: `パトロール安全確認済（目撃 ${raw}）`, labelEn: `Patrol verified safe (${raw})` };
+    }
+    if (days === 0) {
+      return { days: 0, raw, pct: 96, tone: 'danger', labelJa: `🔴 本日目撃・通学路厳重警戒（${raw}）`, labelEn: `🔴 Sighted TODAY — High Alert (${raw})` };
+    }
+    if (days === 1) {
+      return { days: 1, raw, pct: 74, tone: 'danger', labelJa: `🟠 昨日目撃（48時間警戒中 · ${raw}）`, labelEn: `🟠 Yesterday — 48h Alert (${raw})` };
+    }
+    if (days <= 3) {
+      return { days, raw, pct: 48, tone: 'warn', labelJa: `🟡 ${days}日前に目撃・見守り継続（${raw}）`, labelEn: `🟡 ${days}d ago — Monitor (${raw})` };
+    }
+    return { days, raw, pct: 22, tone: 'ok', labelJa: `${days}日経過・落ち着き傾向（${raw}）`, labelEn: `${days}d ago — Cooling down (${raw})` };
+  }
   if (days === null) {
     return { days: null, raw: '未記録', pct: 12, tone: 'danger', labelJa: 'まだ記録がありません', labelEn: 'Not logged yet' };
   }
@@ -299,7 +319,11 @@ const filteredRecords = computed(() => {
       }
       if (filterOverdueOnly.value && dateTrackerField.value) {
         const days = calcDaysAgo(r[dateTrackerField.value.slug]);
-        if (days !== null && days < overdueDays) return false;
+        if (appType.value === 'wildlife-radar') {
+          if (days === null || days > 1) return false;
+        } else if (days !== null && days < overdueDays) {
+          return false;
+        }
       }
       if (search.value.trim()) {
         const q = search.value.trim().toLowerCase();
@@ -599,9 +623,10 @@ function quickUpdateStatus(record, newStatus) {
 
 function runHeroCareAction(record) {
   if (!statusField.value) return;
-  const completed = appUi.value.completedStatus || statusField.value.options?.find((o) => /完了|済/.test(o)) || statusField.value.options?.[0];
+  const completed = appUi.value.completedStatus || statusField.value.options?.find((o) => !/受付済/.test(o) && /完了|安全確認|済/.test(o)) || statusField.value.options?.[0];
   const patch = { [statusField.value.slug]: completed };
-  if (dateTrackerField.value) {
+  // For care-tracker (watering/delivery), stamp today's date; for wildlife-radar, preserve the historical sighting date!
+  if (appType.value === 'care-tracker' && dateTrackerField.value) {
     patch[dateTrackerField.value.slug] = todayIsoLocal();
   }
   return applyFieldPatch(record, patch);
@@ -880,12 +905,56 @@ onUnmounted(() => {
         <span v-if="!loading || spec" class="quiet-pill tabular">{{ records.length }}{{ lang === 'ja' ? (appUi.primaryUnitJa || '件') : ' items' }}</span>
       </div>
 
+      <!-- ACTIVE WILDLIFE / SCHOOL-ROUTE ALERT BANNER -->
+      <div v-if="appType === 'wildlife-radar' && analytics && !loading && (analytics.urgentCount > 0 || analytics.dateStats?.recent48hCount > 0)" class="wildlife-alert-banner">
+        <strong>{{ lang === 'ja' ? '⚠️ 通学路・出没警戒アラート' : '⚠️ Active Wildlife Alert' }}</strong>
+        <span>
+          {{ lang === 'ja'
+            ? `直近48時間の目撃 ${analytics.dateStats?.recent48hCount || 0}件 · 要緊急警戒 ${analytics.urgentCount}件（登下校の見守り・複数人移動を推奨）`
+            : `${analytics.dateStats?.recent48hCount || 0} sighting(s) in last 48h · ${analytics.urgentCount} high-alert area(s)` }}
+        </span>
+      </div>
+
       <!-- ========================================================= -->
       <!-- PURPOSE-BUILT DOMAIN COMMAND KPI BOARD (NOT A GENERIC TABLE!) -->
       <!-- ========================================================= -->
       <section v-if="analytics && !loading" class="domain-kpi-grid" :class="`kpi-${appType}`">
+        <!-- Archetype 0: WILDLIFE & BEAR SCHOOL-ROUTE RADAR -->
+        <template v-if="appType === 'wildlife-radar'">
+          <div class="kpi-tile">
+            <span class="kpi-label">{{ lang === 'ja' ? '目撃・通報件数' : 'Total Sightings' }}</span>
+            <strong class="kpi-val tabular">{{ analytics.total }}<small>{{ lang === 'ja' ? '件' : '' }}</small></strong>
+            <span class="kpi-sub">{{ sortedDistrictBoard.length }}{{ lang === 'ja' ? '地区で記録' : ' districts' }}</span>
+          </div>
+
+          <button
+            type="button"
+            class="kpi-tile interactive urgent"
+            :class="{ active: filterOverdueOnly, hasAlert: (analytics.dateStats?.recent48hCount || 0) > 0 }"
+            @click="filterOverdueOnly = !filterOverdueOnly"
+          >
+            <span class="kpi-label">{{ lang === 'ja' ? '48時間以内の目撃' : 'Last 48h Sightings' }}</span>
+            <strong class="kpi-val tabular">{{ analytics.dateStats?.recent48hCount || 0 }}<small>{{ lang === 'ja' ? '件' : '' }}</small></strong>
+            <span class="kpi-sub">{{ filterOverdueOnly ? (lang === 'ja' ? '直近のみ表示中' : 'Filtered to 48h') : (lang === 'ja' ? 'タップで直近絞込' : 'Tap to filter') }}</span>
+          </button>
+
+          <button type="button" class="kpi-tile interactive urgent" :class="{ hasAlert: analytics.urgentCount > 0 }" @click="filterByUrgent">
+            <span class="kpi-label">{{ lang === 'ja' ? '要緊急警戒' : 'High Alert' }}</span>
+            <strong class="kpi-val tabular">{{ analytics.urgentCount }}<small>{{ lang === 'ja' ? '件' : '' }}</small></strong>
+            <span class="kpi-sub">{{ lang === 'ja' ? '通学路・優先巡回' : 'Priority patrol' }}</span>
+          </button>
+
+          <button type="button" class="kpi-tile interactive success" @click="filterByCompleted">
+            <span class="kpi-label">{{ lang === 'ja' ? 'パトロール安全確認' : 'Verified Safe' }}</span>
+            <strong class="kpi-val tabular">{{ analytics.completedCount }}<small> / {{ analytics.total }}</small></strong>
+            <div class="kpi-progress-track">
+              <div class="kpi-progress-fill" :style="{ width: `${analytics.completionPct}%` }"></div>
+            </div>
+          </button>
+        </template>
+
         <!-- Archetype 1: EVACUATION / WELFARE COMMAND (Total, 65+/75+/85+ Age Cohort, Urgent Triage, Completion %) -->
-        <template v-if="appType === 'evacuation-command'">
+        <template v-else-if="appType === 'evacuation-command'">
           <div class="kpi-tile">
             <span class="kpi-label">{{ lang === 'ja' ? '要支援対象者' : 'Total Residents' }}</span>
             <strong class="kpi-val tabular">{{ analytics.total }}<small>{{ lang === 'ja' ? '名' : '' }}</small></strong>
@@ -1034,8 +1103,18 @@ onUnmounted(() => {
         <div class="quartier-head">
           <h2 class="quartier-title">
             {{ lang === 'ja'
-              ? (appType === 'evacuation-command' ? '地区別（カルティエ別）避難・年齢状況' : appType === 'care-tracker' ? '地区別 ケア・水やり進捗' : '地区別ステータス一覧')
-              : (appType === 'evacuation-command' ? 'Neighborhoods — Rescue & Senior Breakdown' : 'Neighborhood Breakdown') }}
+              ? (appType === 'evacuation-command'
+                ? '地区別（カルティエ別）避難・年齢状況'
+                : appType === 'wildlife-radar'
+                ? '地区別 ヒグマ出没・通学路警戒状況'
+                : appType === 'care-tracker'
+                ? '地区別 ケア・水やり進捗'
+                : '地区別ステータス一覧')
+              : (appType === 'evacuation-command'
+                ? 'Neighborhoods — Rescue & Senior Breakdown'
+                : appType === 'wildlife-radar'
+                ? 'Neighborhood Bear & School-Route Alerts'
+                : 'Neighborhood Breakdown') }}
           </h2>
           <button v-if="selectedDistrict || filterAgeOver || filterOverdueOnly || selectedStatusFilter" type="button" class="clear-filters-btn" @click="selectedDistrict = ''; selectedStatusFilter = ''; filterAgeOver = false; filterOverdueOnly = false">
             {{ lang === 'ja' ? '絞り込みを解除' : 'Clear filters' }}
@@ -1065,6 +1144,12 @@ onUnmounted(() => {
                 <span v-if="analytics.ageStats?.hasAgeData">{{ selectedAgeMin }}歳+ <strong>{{ districtAgeCount(d) }}</strong></span>
                 <span v-if="d.urgent > 0" class="q-urg-txt">緊急 {{ d.urgent }}</span>
                 <span v-else class="q-done-txt">完了 {{ d.completed }}/{{ d.total }}</span>
+              </template>
+              <template v-else-if="appType === 'wildlife-radar'">
+                <span v-if="d.urgent > 0" class="q-urg-txt">厳重警戒 {{ d.urgent }}</span>
+                <span v-else-if="d.recent48hCount > 0" class="q-warn-txt">48h目撃 {{ d.recent48hCount }}</span>
+                <span v-else class="q-done-txt">確認済 {{ d.completed }}/{{ d.total }}</span>
+                <span v-if="d.inProgress > 0">巡回中 {{ d.inProgress }}</span>
               </template>
               <template v-else-if="appType === 'care-tracker'">
                 <span class="q-done-txt">完了 {{ d.completed }}/{{ d.total }}</span>
@@ -1207,8 +1292,8 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- CARE-TRACKER FRESHNESS / LAST-WATERED GAUGE -->
-          <div v-if="appType === 'care-tracker' && recordCareFreshness(rec)" class="care-freshness-box" :class="recordCareFreshness(rec).tone">
+          <!-- CARE-TRACKER & WILDLIFE-RADAR FRESHNESS / RECENCY GAUGE -->
+          <div v-if="(appType === 'care-tracker' || appType === 'wildlife-radar') && recordCareFreshness(rec)" class="care-freshness-box" :class="recordCareFreshness(rec).tone">
             <div class="care-fresh-top">
               <span class="care-fresh-label">{{ appUi.dateTrackerLabelJa || dateTrackerField?.label || '最終実施' }}</span>
               <strong class="care-fresh-val tabular">
@@ -1270,15 +1355,17 @@ onUnmounted(() => {
             </template>
           </dl>
 
-          <!-- PRIMARY 1-TAP DOMAIN HERO ACTION (Park Watering "💧 今すぐ水やり完了を記録" / Booking Toggle) -->
-          <div v-if="isStaffUnlocked && appType === 'care-tracker' && statusField" class="hero-action-wrap no-print">
+          <!-- PRIMARY 1-TAP DOMAIN HERO ACTION (Park Watering / Wildlife Patrol Safe Check-in / Booking Toggle) -->
+          <div v-if="isStaffUnlocked && (appType === 'care-tracker' || appType === 'wildlife-radar') && statusField" class="hero-action-wrap no-print">
             <button
               type="button"
               class="btn btn-primary hero-action-btn"
               :disabled="updatingId === rec.id"
               @click="runHeroCareAction(rec)"
             >
-              {{ lang === 'ja' ? (appUi.quickActionLabelJa || '✓ 本日の対応完了を記録') : (appUi.quickActionLabelEn || '✓ Log Completed Today') }}
+              {{ lang === 'ja'
+                ? (appUi.quickActionLabelJa || (appType === 'wildlife-radar' ? '🛡️ パトロール済・安全確認を記録' : '✓ 本日の対応完了を記録'))
+                : (appUi.quickActionLabelEn || (appType === 'wildlife-radar' ? '🛡️ Mark Patrol Verified Safe' : '✓ Log Completed Today')) }}
             </button>
           </div>
           <div v-else-if="isStaffUnlocked && appType === 'booking-board' && statusField" class="hero-action-wrap no-print">
@@ -2089,6 +2176,22 @@ onUnmounted(() => {
 }
 
 /* === Purpose-Built Domain KPI Strip, Quartier Board & Tailored Cards === */
+.wildlife-alert-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--hanko-tint);
+  border: 1.5px solid var(--hanko-border);
+  color: var(--hanko);
+  font-size: 13px;
+}
+.domain-callout.callout-wildlife-radar {
+  background: var(--hanko-tint);
+  border-color: var(--hanko-border);
+}
 .domain-kpi-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
