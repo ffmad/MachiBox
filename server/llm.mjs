@@ -351,7 +351,7 @@ Rules:
         titleEn: '3. Privacy & town-hall approval rules',
         options: [
           { id: 'mask_pii', labelJa: '担当者の氏名や電話番号は公開画面で自動で隠す', labelEn: 'Hide personal names & phone numbers from public view', defaultChecked: true },
-          { id: 'local_only', labelJa: '桜川町のデータは役場のMac Miniの中だけで保管する', labelEn: 'Keep all Sakuragawa records locally on City Hall’s Mac Mini', defaultChecked: true },
+          { id: 'local_only', labelJa: '桜川町のデータはこのパソコンの中だけで保管する', labelEn: 'Keep all Sakuragawa records locally on this computer', defaultChecked: true },
           { id: 'ringi_gate', labelJa: '公開まえに担当課長の承認印（稟議）を必須にする', labelEn: 'Require manager Ringi approval stamp before publishing', defaultChecked: true },
         ],
       },
@@ -608,7 +608,7 @@ export async function generateGuidedQuestions({ schemaSummary, problemText, brai
         titleJa: '3. 個人情報・セキュリティのルール',
         titleEn: '3. Privacy & municipal sovereignty rules',
         options: [
-          { id: 'local_only', labelJa: 'データは役場のMac Mini（ローカルSQLite）から外に出さない', labelEn: 'Keep 100% of resident data on City Hall Mac Mini (local SQLite)', defaultChecked: true },
+          { id: 'local_only', labelJa: 'データは役場のパソコン（ローカル）から外に出さない', labelEn: 'Keep 100% of resident data locally on this computer', defaultChecked: true },
           { id: 'mask_pii', labelJa: '公開画面では氏名・電話・住所・医療区分を自動マスクする', labelEn: 'Auto-mask names, phones, addresses & medical info on public view', defaultChecked: true },
           { id: 'ringi_gate', labelJa: '公開や変更の前に「稟議・承認ハンコ」を必須にする', labelEn: 'Require Ringi/Kairan manager hanko stamp before any deploy/change', defaultChecked: true },
         ],
@@ -659,6 +659,7 @@ export async function compileCivicSpec({
   problemText,
   answers,
   theme = 'civic-paper',
+  branding = null,
   brainHits = [],
   unhardenedDraft = true,
   forceReplay = false,
@@ -731,6 +732,7 @@ export async function compileCivicSpec({
     departmentJa: customBp?.departmentJa || (isEvac ? '防災福祉課' : '建設管理課'),
     departmentEn: customBp?.departmentEn || (isEvac ? 'Disaster & Welfare Division' : 'Public Works Division'),
     theme,
+    ...(branding && typeof branding === 'object' ? { branding } : {}),
     primaryDisplayField: baseFields[0]?.slug || 'full_name',
     districtField: baseFields.find((f) => f.slug === 'district')?.slug || null,
     fields: baseFields,

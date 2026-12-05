@@ -39,6 +39,10 @@ export function sanitizeSpecForClient(spec) {
   if (clone.security) {
     delete clone.security.clerkPin;
   }
+  clone.branding = {
+    ...defaultBrandingForApp(clone.slug, `${clone.titleJa || ''} ${clone.titleEn || ''}`),
+    ...(clone.branding || {}),
+  };
   return clone;
 }
 
@@ -129,6 +133,29 @@ export function verifyClerkPin(slug, candidatePin) {
   return false;
 }
 
+export function defaultBrandingForApp(slug = '', title = '') {
+  const s = `${slug} ${title}`.toLowerCase();
+  if (/evac|hinan|避難|要支援/.test(s)) {
+    return { logoUrl: '/app-icons/evacuation.png', accentColor: '#B83227', taglineJa: '停電時も手元で守る避難支援名簿', taglineEn: 'Offline field roster for neighborhood rescue' };
+  }
+  if (/road|lamp|道路|街灯|修繕|補修/.test(s)) {
+    return { logoUrl: '/app-icons/roads.png', accentColor: '#1E4268', taglineJa: '現場から1タップで進む修繕台帳', taglineEn: '1-tap field log for streetlights & roads' };
+  }
+  if (/facilit|hall|car|vehicle|公民館|公用車|予約/.test(s)) {
+    return { logoUrl: '/app-icons/facilities.png', accentColor: '#6B4F3B', taglineJa: '公民館と公用車のすっきり予約管理', taglineEn: 'Calm booking for halls & town vehicles' };
+  }
+  if (/plant|water|park|flower|花|水やり|植栽|公園|緑化/.test(s)) {
+    return { logoUrl: '/app-icons/watering.png', accentColor: '#1F6448', taglineJa: '花壇と街路樹の水やり当番チェック', taglineEn: 'Daily watering checklist for parks & planters' };
+  }
+  if (/bear|wildlife|クマ|熊|鳥獣/.test(s)) {
+    return { logoUrl: '/app-icons/wildlife.png', accentColor: '#2D4236', taglineJa: '通学路と山際の見守り・出没記録', taglineEn: 'Neighborhood patrol log for wildlife sightings' };
+  }
+  if (/snow|ice|除雪|雪|凍結/.test(s)) {
+    return { logoUrl: '/app-icons/snow.png', accentColor: '#254B6E', taglineJa: '早朝の除雪進捗と凍結パトロール', taglineEn: 'Early-morning snowplow & ice checkpoints' };
+  }
+  return { logoUrl: '/mascots/sakuragawa-crest.png', accentColor: '#1F6448', taglineJa: '町の業務をやさしく支える専用アプリ', taglineEn: 'Dedicated local town-hall app' };
+}
+
 export function getAppSummary(slug) {
   const rawSpec = getAppSpec(slug);
   if (!rawSpec) return null;
@@ -164,6 +191,10 @@ export function getAppSummary(slug) {
       adb.close();
     }
   }
+  const branding = {
+    ...defaultBrandingForApp(slug, `${spec.titleJa} ${spec.titleEn}`),
+    ...(spec.branding || {}),
+  };
   return {
     slug,
     titleJa: spec.titleJa,
@@ -172,6 +203,7 @@ export function getAppSummary(slug) {
     departmentEn: spec.departmentEn,
     version: spec.version || 1,
     theme: spec.theme || 'civic-paper',
+    branding,
     status: meta.status || 'draft',
     approvedAt: meta.approvedAt || null,
     approverName: meta.approverName || null,
@@ -294,6 +326,70 @@ export function updateAppSpec(slug, newSpec, auditDetail = 'Updated civic-spec.j
   fs.writeFileSync(specPath(slug), JSON.stringify(sanitized, null, 2), 'utf8');
   appendAudit(slug, 'machibox-security-agent', 'SPEC_PATCHED', auditDetail);
   return sanitized;
+}
+
+export function getCustomAppLogoFile(slug) {
+  const dir = appDir(slug);
+  for (const ext of ['png', 'jpg', 'jpeg', 'webp', 'svg']) {
+    const p = path.join(dir, `logo.${ext}`);
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+export function updateAppBranding(slug, patch = {}, actorName = '担当職員') {
+  const spec = getAppSpec(slug);
+  if (!spec) throw new Error(`App not found: ${slug}`);
+  const current = {
+    ...defaultBrandingForApp(slug, `${spec.titleJa} ${spec.titleEn}`),
+    ...(spec.branding || {}),
+  };
+
+  let logoUrl = current.logoUrl;
+  if (typeof patch.logoBase64 === 'string' && patch.logoBase64.trim()) {
+    const m = patch.logoBase64.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i);
+    if (!m) throw new Error('Only PNG, JPEG, or WebP logo images are supported');
+    const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
+    const buf = Buffer.from(m[2], 'base64');
+    if (buf.length > 1024 * 1024) throw new Error('Logo image must be under 1MB');
+    for (const oldExt of ['png', 'jpg', 'jpeg', 'webp', 'svg']) {
+      const oldP = path.join(appDir(slug), `logo.${oldExt}`);
+      if (fs.existsSync(oldP)) fs.unlinkSync(oldP);
+    }
+    fs.writeFileSync(path.join(appDir(slug), `logo.${ext}`), buf);
+    logoUrl = `/api/apps/${slug}/logo?t=${Date.now()}`;
+  } else if (typeof patch.logoUrl === 'string' && /^\/(app-icons|mascots|api\/apps\/[a-z0-9-]+\/logo)/.test(patch.logoUrl.trim())) {
+    logoUrl = patch.logoUrl.trim();
+  }
+
+  const accentColor =
+    typeof patch.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(patch.accentColor.trim())
+      ? patch.accentColor.trim()
+      : current.accentColor;
+
+  const theme =
+    typeof patch.theme === 'string' && ['civic-paper', 'field-contrast', 'warm-town'].includes(patch.theme)
+      ? patch.theme
+      : spec.theme || 'civic-paper';
+
+  const taglineJa =
+    typeof patch.taglineJa === 'string' ? patch.taglineJa.trim().slice(0, 60) : current.taglineJa;
+  const taglineEn =
+    typeof patch.taglineEn === 'string' ? patch.taglineEn.trim().slice(0, 80) : current.taglineEn;
+
+  const updated = sanitizeSpecForClient({
+    ...spec,
+    theme,
+    branding: {
+      logoUrl,
+      accentColor,
+      taglineJa,
+      taglineEn,
+    },
+  });
+  fs.writeFileSync(specPath(slug), JSON.stringify(updated, null, 2), 'utf8');
+  appendAudit(slug, actorName, 'BRANDING_UPDATED', `Updated app logo/theme (${theme}, ${accentColor})`);
+  return { spec: updated, summary: getAppSummary(slug) };
 }
 
 export function approveAndPublishApp(slug, { approverName = '佐藤 課長（防災福祉課）', ringiSummary = 'Initial security-verified deployment', probeReport = null }) {

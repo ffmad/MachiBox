@@ -234,14 +234,57 @@ try {
   assert.equal(qrRes.status, 200);
   assert.ok((qrRes.headers.get('content-type') || '').includes('image/png'), '/qr must return image/png');
 
+  // 11. Real Town DB, Staff Login/Logout Cookie Auth, and Per-App Logo/Design Branding
+  const townRes = await get('/api/town');
+  assert.equal(townRes.status, 200);
+  assert.equal(townRes.data.town.nameJa, '桜川町');
+  assert.ok(townRes.data.departments.length >= 4, 'Expected 4 seeded departments in town.sqlite');
+  assert.ok(townRes.data.staff.length >= 6, 'Expected 6 seeded employees in town.sqlite');
+  assert.ok(!townRes.text.includes('pin_hash'), 'Town directory must never expose pin_hash');
+
+  const badLogin = await post('/api/auth/login', { email: 'sato@sakuragawa.machibox.jp', pin: '0000' });
+  assert.equal(badLogin.status, 401, 'Invalid login PIN must be rejected');
+  const loginRaw = await fetch(`${BASE}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'sato@sakuragawa.machibox.jp', pin: '8888' }),
+  });
+  assert.equal(loginRaw.status, 200);
+  const setCookie = loginRaw.headers.get('set-cookie') || '';
+  assert.ok(setCookie.includes('machibox_session=') && setCookie.includes('HttpOnly'), 'Login must issue HttpOnly session cookie');
+  const cookieHeader = setCookie.split(';')[0];
+
+  const meRes = await get('/api/auth/me', { Cookie: cookieHeader });
+  assert.equal(meRes.status, 200);
+  assert.equal(meRes.data.user?.role, 'manager');
+  assert.equal(meRes.data.user?.email, 'sato@sakuragawa.machibox.jp');
+
+  // Test per-app custom branding update via logged-in manager cookie + dynamic manifest icon/color!
+  const brandRes = await fetch(`${BASE}/api/apps/${plantSlug}/branding`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+    body: JSON.stringify({ logoUrl: '/app-icons/watering.png', accentColor: '#1F6448', theme: 'warm-town' }),
+  });
+  assert.equal(brandRes.status, 200);
+  const manifestRes = await get(`/api/apps/${plantSlug}/manifest.webmanifest`);
+  assert.equal(manifestRes.status, 200);
+  assert.equal(manifestRes.data.theme_color, '#1F6448');
+  assert.equal(manifestRes.data.icons[0].src, '/app-icons/watering.png');
+
+  const logoutRes = await post('/api/auth/logout', {}, { Cookie: cookieHeader });
+  assert.equal(logoutRes.status, 200);
+  const meAfterLogout = await get('/api/auth/me', { Cookie: cookieHeader });
+  assert.equal(meAfterLogout.data.user, null, 'Logged-out session must return null user');
+
   // Clean up test plant app (and any suffixed test evacuation app) so Sakuragawa Town starts clean
   fs.rmSync(path.resolve(process.cwd(), 'data/apps', plantSlug), { recursive: true, force: true });
   if (slug !== 'hinan-meibo') {
     fs.rmSync(path.resolve(process.cwd(), 'data/apps', slug), { recursive: true, force: true });
   }
-  console.log(`[PASS 10/10] Goal-first prompt-only app ("water my city's plants" -> ${plantSlug}) + live-app overwrite guard (${slug}) + 6 GBrain proposals passed.`);
+  console.log(`[PASS 10/11] Goal-first prompt-only app ("water my city's plants" -> ${plantSlug}) + live-app overwrite guard (${slug}) + 6 GBrain proposals passed.`);
+  console.log(`[PASS 11/11] Local town.sqlite (4 depts, 6 staff), HttpOnly cookie login/logout, and per-app logo/color PWA manifest passed.`);
 
-  console.log('\nALL 10 HARDENED VERIFICATION GATES PASSED.');
+  console.log('\nALL 11 HARDENED VERIFICATION GATES PASSED.');
 } finally {
   server.close();
   await closeGbrainClient();

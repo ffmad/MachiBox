@@ -23,6 +23,9 @@ import {
   listApps,
   getAppSpec,
   getAppSummary,
+  defaultBrandingForApp,
+  getCustomAppLogoFile,
+  updateAppBranding,
   sanitizeSpecForClient,
   verifyClerkPin,
   hashPin,
@@ -38,7 +41,19 @@ import {
   rollbackApp,
 } from './app-runtime.mjs';
 import { runRedTeamProbes } from './redteam.mjs';
-import { TOWN_PROFILE, ensureSakuragawaTownSeeded } from './seed-town.mjs';
+import { ensureSakuragawaTownSeeded } from './seed-town.mjs';
+import {
+  ensureTownDbSeeded,
+  getTownProfile,
+  getTownDirectory,
+  updateTownProfile,
+  addStaffMember,
+  deactivateStaffMember,
+  authenticateStaff,
+  verifyAnyManagerPin,
+  getSessionUser,
+  destroySession,
+} from './town-db.mjs';
 
 const PORT = Number(process.env.PORT || 3150);
 let runtimePublicUrl = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
@@ -48,9 +63,44 @@ let forceReplayMode = false;
 const MANAGER_PIN_HASH = hashPin(process.env.MANAGER_PIN || '8888');
 const MANAGER_NAME_BY_ROLE = process.env.MANAGER_NAME || '佐藤 課長（防災福祉課）';
 
-function verifyManagerRequest(req) {
-  const pin = String(req.headers['x-manager-pin'] || '');
-  return hashPin(pin) === MANAGER_PIN_HASH;
+function parseCookies(req) {
+  const raw = String(req.headers.cookie || '');
+  const out = {};
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) out[k] = decodeURIComponent(v);
+  }
+  return out;
+}
+
+function getRequestUser(req) {
+  const cookies = parseCookies(req);
+  if (!cookies.machibox_session) return null;
+  return getSessionUser(cookies.machibox_session);
+}
+
+function formatStaffDisplayName(user) {
+  if (!user) return MANAGER_NAME_BY_ROLE;
+  return user.departmentJa ? `${user.nameJa}（${user.departmentJa}・${user.titleJa}）` : `${user.nameJa} ${user.titleJa}`;
+}
+
+function resolveAuthorizedManager(req) {
+  const pinHeader = req.headers['x-manager-pin'];
+  if (pinHeader !== undefined && String(pinHeader) !== '') {
+    const pin = String(pinHeader);
+    const dbMgr = verifyAnyManagerPin(pin);
+    if (dbMgr) return dbMgr;
+    if (hashPin(pin) === MANAGER_PIN_HASH) {
+      return { nameJa: '佐藤 健一', titleJa: '課長', departmentJa: '防災福祉課', role: 'manager' };
+    }
+    return null;
+  }
+  const sessionUser = getRequestUser(req);
+  if (sessionUser && sessionUser.role === 'manager') return sessionUser;
+  return null;
 }
 
 // Ephemeral per-boot unguessable token for in-process staging red-team probes
@@ -140,15 +190,16 @@ function enforceManagerAuth(req, res) {
   if (!rl.allowed) {
     res.setHeader('Retry-After', String(rl.retryAfterSec));
     sendJson(res, 429, { error: `Too many failed Manager PIN attempts. Locked out for ${rl.retryAfterSec}s.` });
-    return false;
+    return null;
   }
-  if (!verifyManagerRequest(req)) {
+  const mgr = resolveAuthorizedManager(req);
+  if (!mgr) {
     recordPinFailure(key);
-    sendJson(res, 401, { error: 'Manager approval PIN required (課長決裁PINが必要です)' });
-    return false;
+    sendJson(res, 401, { error: 'Manager approval PIN or Manager login required (課長権限または課長決裁PINが必要です)' });
+    return null;
   }
   clearPinFailures(key);
-  return true;
+  return mgr;
 }
 
 function detectLanIp() {
@@ -306,12 +357,81 @@ export function createServer(options = {}) {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Clerk-Pin, X-Manager-Pin');
-        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
       }
       if (method === 'OPTIONS') {
         res.writeHead(204);
         res.end();
         return;
+      }
+
+      // === Local Town Hall Auth & Directory (data/town.sqlite) ===
+      if (method === 'GET' && pathname === '/api/auth/me') {
+        const user = getRequestUser(req);
+        const dir = getTownDirectory();
+        return sendJson(res, 200, {
+          user,
+          town: dir.town,
+          departments: dir.departments,
+          staffDirectory: dir.staff,
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/login') {
+        const key = getRateLimitKey(req, 'auth');
+        const rl = checkPinRateLimit(key);
+        if (!rl.allowed) {
+          res.setHeader('Retry-After', String(rl.retryAfterSec));
+          return sendJson(res, 429, { error: `Too many login attempts. Try again in ${rl.retryAfterSec}s.` });
+        }
+        const body = await readJsonBody(req);
+        const auth = authenticateStaff(body.email, body.pin);
+        if (!auth) {
+          recordPinFailure(key);
+          return sendJson(res, 401, { error: 'メールアドレスまたはPINが正しくありません / Invalid email or PIN' });
+        }
+        clearPinFailures(key);
+        res.setHeader(
+          'Set-Cookie',
+          `machibox_session=${encodeURIComponent(auth.token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${7 * 24 * 60 * 60}`
+        );
+        return sendJson(res, 200, { ok: true, user: auth.user });
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/logout') {
+        const cookies = parseCookies(req);
+        if (cookies.machibox_session) destroySession(cookies.machibox_session);
+        res.setHeader('Set-Cookie', 'machibox_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0');
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (method === 'GET' && pathname === '/api/town') {
+        return sendJson(res, 200, getTownDirectory());
+      }
+
+      if (method === 'PATCH' && pathname === '/api/town') {
+        const mgr = enforceManagerAuth(req, res);
+        if (!mgr) return;
+        const body = await readJsonBody(req);
+        const updated = updateTownProfile(body);
+        return sendJson(res, 200, { ok: true, town: updated });
+      }
+
+      if (method === 'POST' && pathname === '/api/town/staff') {
+        const mgr = enforceManagerAuth(req, res);
+        if (!mgr) return;
+        const body = await readJsonBody(req);
+        const created = addStaffMember(body);
+        return sendJson(res, 200, { ok: true, staff: created, directory: getTownDirectory() });
+      }
+
+      const staffDelMatch = pathname.match(/^\/api\/town\/staff\/(\d+)$/);
+      if (method === 'DELETE' && staffDelMatch) {
+        const mgr = enforceManagerAuth(req, res);
+        if (!mgr) return;
+        deactivateStaffMember(Number(staffDelMatch[1]));
+        return sendJson(res, 200, { ok: true, directory: getTownDirectory() });
       }
 
       // === System Status ===
@@ -321,7 +441,8 @@ export function createServer(options = {}) {
         const tsInfo = detectTailscaleHttpsUrl(boundPort);
         return sendJson(res, 200, {
           name: 'MachiBox',
-          town: TOWN_PROFILE,
+          town: getTownProfile(),
+          currentUser: getRequestUser(req),
           nodeVersion: process.versions.node,
           port: boundPort,
           lanIp: detectLanIp(),
@@ -393,6 +514,8 @@ export function createServer(options = {}) {
           {
             id: 'plant-watering',
             icon: 'leaf',
+            logoUrl: '/app-icons/watering.png',
+            accentColor: '#1F6448',
             mode: 'prompt',
             brainSlug: 'use-cases/13-park-plant-watering',
             titleJa: '公園・街路樹の水やり当番',
@@ -407,6 +530,8 @@ export function createServer(options = {}) {
           {
             id: 'evacuation-roster',
             icon: 'shield',
+            logoUrl: '/app-icons/evacuation.png',
+            accentColor: '#B83227',
             mode: 'excel',
             sampleId: 'evacuation',
             brainSlug: 'use-cases/01-evacuation-roster',
@@ -422,6 +547,8 @@ export function createServer(options = {}) {
           {
             id: 'road-repair',
             icon: 'lamp',
+            logoUrl: '/app-icons/roads.png',
+            accentColor: '#1E4268',
             mode: 'excel',
             sampleId: 'roads',
             brainSlug: 'use-cases/02-road-park-311',
@@ -437,6 +564,8 @@ export function createServer(options = {}) {
           {
             id: 'wildlife-watch',
             icon: 'paw',
+            logoUrl: '/app-icons/wildlife.png',
+            accentColor: '#2D4236',
             mode: 'prompt',
             brainSlug: 'use-cases/08-wildlife-bear-sightings',
             titleJa: 'クマ・野生動物の出没記録',
@@ -451,6 +580,8 @@ export function createServer(options = {}) {
           {
             id: 'snow-removal',
             icon: 'snow',
+            logoUrl: '/app-icons/snow.png',
+            accentColor: '#254B6E',
             mode: 'prompt',
             brainSlug: 'use-cases/11-snow-removal-dispatch',
             titleJa: '除雪・路面凍結パトロール',
@@ -465,6 +596,8 @@ export function createServer(options = {}) {
           {
             id: 'facility-booking',
             icon: 'key',
+            logoUrl: '/app-icons/facilities.png',
+            accentColor: '#6B4F3B',
             mode: 'prompt',
             brainSlug: 'use-cases/12-facility-public-vehicle-booking',
             titleJa: '公民館・公用車の予約',
@@ -495,7 +628,7 @@ export function createServer(options = {}) {
         }));
 
         return sendJson(res, 200, {
-          town: TOWN_PROFILE,
+          town: getTownProfile(),
           featured,
           allPlaybooks,
         });
@@ -635,6 +768,7 @@ export function createServer(options = {}) {
           problemText: safeProblem,
           answers: body.answers || {},
           theme: body.theme || 'civic-paper',
+          branding: body.branding || null,
           brainHits: brainRes.results,
           unhardenedDraft: body.unhardenedDraft !== false,
           forceReplay: forceReplayMode,
@@ -647,11 +781,20 @@ export function createServer(options = {}) {
           importStats: session.stats,
         });
 
+        // If user uploaded a custom logo file during Step 2 design pass, persist it cleanly
+        if (body.branding?.logoBase64) {
+          updateAppBranding(
+            summary.slug,
+            body.branding,
+            formatStaffDisplayName(getRequestUser(req))
+          );
+        }
+
         return sendJson(res, 200, {
           mode: compiled.mode,
           provider: compiled.provider,
           spec: sanitizeSpecForClient(getAppSpec(summary.slug)),
-          summary,
+          summary: getAppSummary(summary.slug),
           brainContext: brainRes,
         });
       }
@@ -708,10 +851,11 @@ export function createServer(options = {}) {
         });
       }
 
-      // === Step 5: Ringi / Kairan Approval Gate (Requires Manager PIN -> Hanko 承認 Stamp -> Publish Live + QR) ===
+      // === Step 5: Ringi / Kairan Approval Gate (Requires Manager Auth -> Hanko 承認 Stamp -> Publish Live + QR) ===
       const approveMatch = pathname.match(/^\/api\/factory\/approve\/([a-z0-9-]+)$/);
       if (method === 'POST' && approveMatch) {
-        if (!enforceManagerAuth(req, res)) return;
+        const mgr = enforceManagerAuth(req, res);
+        if (!mgr) return;
         const slug = approveMatch[1];
         const body = await readJsonBody(req);
         const probeReport = await runRedTeamProbes(slug, internalBase, {
@@ -725,8 +869,8 @@ export function createServer(options = {}) {
           });
         }
         const summary = approveAndPublishApp(slug, {
-          approverName: MANAGER_NAME_BY_ROLE,
-          ringiSummary: body.ringiSummary || '全6項目のセキュリティ検証合格を確認し、役場Mac Miniへの公開を承認',
+          approverName: formatStaffDisplayName(mgr),
+          ringiSummary: body.ringiSummary || '全6項目のセキュリティ検証合格を確認し、役場パソコンへの公開を承認',
           probeReport,
         });
 
@@ -787,24 +931,51 @@ export function createServer(options = {}) {
         return;
       }
 
+      const brandingMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/branding$/);
+      if (method === 'PATCH' && brandingMatch) {
+        const slug = brandingMatch[1];
+        const sessionUser = getRequestUser(req);
+        const mgr = sessionUser ? sessionUser : enforceManagerAuth(req, res);
+        if (!mgr) return;
+        const body = await readJsonBody(req);
+        const updated = updateAppBranding(slug, body, formatStaffDisplayName(mgr));
+        return sendJson(res, 200, updated);
+      }
+
+      const customLogoMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/logo$/);
+      if (method === 'GET' && customLogoMatch) {
+        const slug = customLogoMatch[1];
+        const logoFile = getCustomAppLogoFile(slug);
+        if (logoFile && serveFile(res, logoFile)) return;
+        const spec = getAppSpec(slug);
+        const fallback = defaultBrandingForApp(slug, spec?.titleJa || '').logoUrl;
+        const relFallback = fallback.replace(/^\/+/, '');
+        if (serveFile(res, path.join(publicDir, relFallback))) return;
+        return sendJson(res, 404, { error: 'Logo not found' });
+      }
+
       const manifestMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/manifest\.webmanifest$/);
       if (method === 'GET' && manifestMatch) {
         const spec = getAppSpec(manifestMatch[1]);
         if (!spec) return sendJson(res, 404, { error: 'App not found' });
+        const branding = {
+          ...defaultBrandingForApp(spec.slug, `${spec.titleJa} ${spec.titleEn}`),
+          ...(spec.branding || {}),
+        };
         setSecurityHeaders(res, false);
         res.writeHead(200, { 'Content-Type': 'application/manifest+json; charset=utf-8' });
         res.end(
           JSON.stringify({
             name: spec.titleJa,
             short_name: spec.titleJa.slice(0, 12),
-            description: spec.titleEn,
+            description: branding.taglineJa || spec.titleEn,
             start_url: `/a/${spec.slug}`,
             scope: `/a/${spec.slug}`,
             display: 'standalone',
             background_color: '#F7F6F2',
-            theme_color: '#1F6448',
+            theme_color: branding.accentColor || '#1F6448',
             icons: [
-              { src: '/mascots/sakuragawa-crest.png', sizes: '512x512', type: 'image/png' },
+              { src: branding.logoUrl || '/mascots/sakuragawa-crest.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
             ],
           })
         );
@@ -947,14 +1118,15 @@ export function createServer(options = {}) {
 
       const day2ApplyMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/day2\/apply$/);
       if (method === 'POST' && day2ApplyMatch) {
-        if (!enforceManagerAuth(req, res)) return;
+        const mgr = enforceManagerAuth(req, res);
+        if (!mgr) return;
         const slug = day2ApplyMatch[1];
         const body = await readJsonBody(req);
         if (!body.plan) return sendJson(res, 400, { error: 'Migration plan is required' });
         const prevVer = getAppSpec(slug)?.version || 1;
         const applied = applyShadowMigration(slug, {
           plan: body.plan,
-          approverName: MANAGER_NAME_BY_ROLE,
+          approverName: formatStaffDisplayName(mgr),
         });
         const probeReport = await runRedTeamProbes(slug, internalBase, {
           probeToken: INTERNAL_PROBE_TOKEN,
@@ -977,10 +1149,11 @@ export function createServer(options = {}) {
 
       const rollbackMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/rollback$/);
       if (method === 'POST' && rollbackMatch) {
-        if (!enforceManagerAuth(req, res)) return;
+        const mgr = enforceManagerAuth(req, res);
+        if (!mgr) return;
         const slug = rollbackMatch[1];
         const body = await readJsonBody(req);
-        const summary = rollbackApp(slug, body.targetVersion, MANAGER_NAME_BY_ROLE);
+        const summary = rollbackApp(slug, body.targetVersion, formatStaffDisplayName(mgr));
         return sendJson(res, 200, {
           summary,
           spec: sanitizeSpecForClient(getAppSpec(slug)),

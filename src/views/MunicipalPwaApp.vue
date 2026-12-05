@@ -26,6 +26,8 @@ const search = ref('');
 const selectedDistrict = ref('');
 const selectedStatusFilter = ref('');
 const showAddModal = ref(false);
+const showInstallModal = ref(false);
+const deferredInstallPrompt = ref(null);
 const newRecord = ref({});
 const saveError = ref('');
 const updatingId = ref(null);
@@ -34,6 +36,17 @@ const toast = ref('');
 const CACHE_KEY = computed(() => `machibox_cache_${props.slug}_${role.value}`);
 const QUEUE_KEY = computed(() => `machibox_queue_${props.slug}`);
 const themeClass = computed(() => `theme-${spec.value?.theme || 'civic-paper'}`);
+const appLogoUrl = computed(() => spec.value?.branding?.logoUrl || '/mascots/sakuragawa-crest.png');
+const appBrandStyle = computed(() => {
+  const accent = spec.value?.branding?.accentColor;
+  if (!accent || !/^#[0-9a-fA-F]{6}$/.test(accent)) return {};
+  return {
+    '--brand': accent,
+    '--brand-pressed': `color-mix(in srgb, ${accent} 82%, #000000)`,
+    '--brand-tint': `color-mix(in srgb, ${accent} 10%, #ffffff)`,
+    '--brand-border': `color-mix(in srgb, ${accent} 28%, #ffffff)`,
+  };
+});
 
 const KANJI_NUM = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
 function districtSortKey(label) {
@@ -396,6 +409,21 @@ function onOnline() {
 function onOffline() {
   isOffline.value = true;
 }
+function onBeforeInstallPrompt(ev) {
+  ev.preventDefault();
+  deferredInstallPrompt.value = ev;
+}
+
+async function triggerInstall() {
+  if (deferredInstallPrompt.value) {
+    deferredInstallPrompt.value.prompt();
+    await deferredInstallPrompt.value.userChoice.catch(() => {});
+    deferredInstallPrompt.value = null;
+    showInstallModal.value = false;
+    return;
+  }
+  showInstallModal.value = true;
+}
 
 onMounted(() => {
   const link = document.getElementById('pwa-manifest-link');
@@ -407,23 +435,25 @@ onMounted(() => {
   }
   window.addEventListener('online', onOnline);
   window.addEventListener('offline', onOffline);
+  window.addEventListener('beforeinstallprompt', onBeforeInstallPrompt);
   fetchRecords();
 });
 
 onUnmounted(() => {
   window.removeEventListener('online', onOnline);
   window.removeEventListener('offline', onOffline);
+  window.removeEventListener('beforeinstallprompt', onBeforeInstallPrompt);
 });
 </script>
 
 <template>
-  <div class="pwa-shell" :class="themeClass" :lang="lang">
-    <!-- Quiet Ikitai-inspired sticky header -->
+  <div class="pwa-shell" :class="themeClass" :style="appBrandStyle" :lang="lang">
+    <!-- Quiet Ikitai-inspired sticky header with bespoke per-app logo -->
     <header class="pwa-header">
       <div class="pwa-header-inner">
         <div class="header-left">
-          <a href="/" class="crest-link" :title="lang === 'ja' ? '桜川町アプリ一覧へ' : 'Back to Town Apps'">
-            <img src="/mascots/sakuragawa-crest.png" alt="Sakuragawa Town" class="pwa-crest" />
+          <a href="/" class="crest-link" :title="lang === 'ja' ? 'アプリ一覧へ戻る' : 'Back to Town Apps'">
+            <img :src="appLogoUrl" :alt="spec?.titleJa || slug" class="pwa-app-logo" />
           </a>
           <div class="header-titles">
             <div class="pwa-kicker">
@@ -458,6 +488,14 @@ onUnmounted(() => {
               {{ lang === 'ja' ? '職員' : 'Staff' }}
             </button>
           </div>
+          <button
+            v-if="role === 'clerk' && pinVerified"
+            type="button"
+            class="lang-btn logout-pill"
+            @click="switchToPublic"
+          >
+            {{ lang === 'ja' ? 'ログアウト' : 'Log out' }}
+          </button>
           <button type="button" class="lang-btn" @click="lang = lang === 'ja' ? 'en' : 'ja'">
             {{ lang === 'ja' ? 'EN' : '日本語' }}
           </button>
@@ -614,20 +652,48 @@ onUnmounted(() => {
         </article>
       </div>
 
-      <!-- Quiet Footer -->
+      <!-- Quiet Footer with Home Install & Offline Check -->
       <footer class="pwa-footer">
         <span>
           {{ lang === 'ja'
             ? `桜川町 ${spec?.departmentJa || '役場'} · v${spec?.version || 1}`
             : `Sakuragawa ${spec?.departmentEn || 'Town Hall'} · v${spec?.version || 1}` }}
         </span>
-        <button type="button" class="footer-link" @click="toggleOfflineSim">
-          {{ simulateOffline
-            ? (lang === 'ja' ? 'オンラインに戻す' : 'Return Online')
-            : (lang === 'ja' ? '災害時オフライン動作を確認' : 'Test Offline Mode') }}
-        </button>
+        <div class="footer-btns">
+          <button type="button" class="footer-link" @click="triggerInstall">
+            {{ lang === 'ja' ? 'ホーム画面に追加' : 'Install to Home' }}
+          </button>
+          <span aria-hidden="true">·</span>
+          <button type="button" class="footer-link" @click="toggleOfflineSim">
+            {{ simulateOffline
+              ? (lang === 'ja' ? 'オンラインに戻す' : 'Return Online')
+              : (lang === 'ja' ? 'オフライン動作確認' : 'Test Offline') }}
+          </button>
+        </div>
       </footer>
     </main>
+
+    <!-- Home Screen Install Guide Modal -->
+    <div v-if="showInstallModal" class="modal-backdrop" @click.self="showInstallModal = false">
+      <div class="modal-card">
+        <div class="install-head">
+          <img :src="appLogoUrl" :alt="spec?.titleJa || slug" class="install-icon" />
+          <div>
+            <h2 class="modal-title">{{ lang === 'ja' ? 'ホーム画面に追加' : 'Install on Home Screen' }}</h2>
+            <p class="install-sub">{{ lang === 'ja' ? spec?.titleJa : spec?.titleEn }}</p>
+          </div>
+        </div>
+        <ol class="install-steps">
+          <li>{{ lang === 'ja' ? 'iPhone (Safari)：下の「共有」ボタン →「ホーム画面に追加」をタップ。' : 'iPhone (Safari): Tap Share → Add to Home Screen.' }}</li>
+          <li>{{ lang === 'ja' ? 'Android / PC (Chrome)：アドレスバー右端の「インストール」またはメニュー →「ホーム画面に追加」。' : 'Android / Desktop (Chrome): Click Install in the address bar or menu.' }}</li>
+        </ol>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-primary btn-sm" @click="showInstallModal = false">
+            {{ lang === 'ja' ? 'わかりました' : 'Got it' }}
+          </button>
+        </div>
+      </div>
+    </div>
 
     <Transition name="fade">
       <div v-if="toast" class="toast-pill">{{ toast }}</div>
@@ -736,11 +802,56 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
-.pwa-crest {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  object-fit: contain;
+.pwa-app-logo {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 3px rgb(20 35 28 / 10%);
+}
+
+.logout-pill {
+  color: var(--hanko);
+  border-color: var(--hanko-border);
+  background: var(--hanko-tint);
+}
+
+.footer-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.install-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.install-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.install-sub {
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.install-steps {
+  margin: 14px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--text-2);
 }
 
 .header-titles {

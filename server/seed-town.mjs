@@ -8,6 +8,7 @@ import {
   updateRecord,
   queryRecords,
 } from './app-runtime.mjs';
+import { ensureTownDbSeeded } from './town-db.mjs';
 
 /**
  * Fictional Municipal Town Profile & Real SQLite Database Seeder
@@ -38,6 +39,7 @@ export const TOWN_PROFILE = {
 };
 
 export function ensureSakuragawaTownSeeded() {
+  ensureTownDbSeeded();
   if (process.env.MACHIBOX_SKIP_SEED === '1') return [];
   const seeded = [];
 
@@ -79,6 +81,12 @@ export function ensureSakuragawaTownSeeded() {
           departmentJa: '防災福祉課',
           departmentEn: 'Disaster & Welfare Division',
           theme: 'civic-paper',
+          branding: {
+            logoUrl: '/app-icons/evacuation.png',
+            accentColor: '#B83227',
+            taglineJa: '停電時も手元で守る避難支援名簿',
+            taglineEn: 'Offline field roster for neighborhood rescue',
+          },
           primaryDisplayField: fields[0]?.slug || 'full_name',
           districtField: fields.find((f) => f.slug === 'district')?.slug || null,
           fields,
@@ -187,6 +195,12 @@ export function ensureSakuragawaTownSeeded() {
         departmentJa: '建設管理課',
         departmentEn: 'Public Works Division',
         theme: 'civic-paper',
+        branding: {
+          logoUrl: '/app-icons/roads.png',
+          accentColor: '#1E4268',
+          taglineJa: '現場から1タップで進む修繕台帳',
+          taglineEn: '1-tap field log for streetlights & roads',
+        },
         primaryDisplayField: fields[0]?.slug || 'location',
         districtField: fields.find((f) => f.slug === 'district')?.slug || null,
         fields,
@@ -256,6 +270,12 @@ export function ensureSakuragawaTownSeeded() {
         departmentJa: '総務管財課',
         departmentEn: 'General Affairs Division',
         theme: 'warm-town',
+        branding: {
+          logoUrl: '/app-icons/facilities.png',
+          accentColor: '#6B4F3B',
+          taglineJa: '公民館と公用車のすっきり予約管理',
+          taglineEn: 'Calm booking for halls & town vehicles',
+        },
         primaryDisplayField: 'facility_name',
         districtField: 'district',
         fields,
