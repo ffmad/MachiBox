@@ -23,7 +23,7 @@ async function getClient() {
   if (!hasGbrainBinary()) return null;
   if (!gbrainClient) {
     gbrainClient = createGBrainClient({
-      extraEnv: {
+      env: {
         ...(process.env.GEMINI_API_KEY
           ? { GEMINI_API_KEY: process.env.GEMINI_API_KEY, GOOGLE_GENERATIVE_AI_API_KEY: process.env.GEMINI_API_KEY }
           : {}),
@@ -33,10 +33,9 @@ async function getClient() {
   }
   if (!gbrainReady) {
     await gbrainClient.ensureInitialized();
-    // Auto-import brain/ on first use if PGLite has 0 pages
     const stats = await gbrainClient.getStats().catch(() => null);
     gbrainLastStats = stats;
-    const pageCount = stats?.pages ?? stats?.total_pages ?? 0;
+    const pageCount = stats?.page_count ?? stats?.pages ?? stats?.total_pages ?? 0;
     if (pageCount === 0 && fs.existsSync(BRAIN_DIR)) {
       await gbrainClient.importDir().catch(() => {});
       gbrainLastStats = await gbrainClient.getStats().catch(() => stats);
@@ -44,6 +43,14 @@ async function getClient() {
     gbrainReady = true;
   }
   return gbrainClient;
+}
+
+export async function closeGbrainClient() {
+  if (gbrainClient) {
+    await gbrainClient.close().catch(() => {});
+    gbrainClient = null;
+    gbrainReady = false;
+  }
 }
 
 function parseFrontmatter(raw) {
@@ -198,10 +205,11 @@ export async function getDocWithGraph(slug) {
   return {
     ...doc,
     backlinks: pgliteBacklinks?.length ? pgliteBacklinks : localBacklinks,
-    graphEdgeCount:
-      pgliteGraph?.edges?.length ??
-      pgliteGraph?.links?.length ??
-      (doc.wikilinks.length + localBacklinks.length),
+    graphEdgeCount: Array.isArray(pgliteGraph)
+      ? pgliteGraph.length
+      : pgliteGraph?.edges?.length ??
+        pgliteGraph?.links?.length ??
+        (doc.wikilinks.length + localBacklinks.length),
     graphEngine: pgliteBacklinks?.length ? 'garrytan/gbrain PGLite Graph' : 'Markdown [[wikilinks]] Graph',
   };
 }
@@ -300,6 +308,19 @@ export function recordAppInBrain(appSlug, spec, summaryNote) {
   const mdPath = path.join(appsDir, `${appSlug}.md`);
   const now = new Date().toISOString();
   const piiFields = (spec.fields || []).filter((f) => f.pii !== 'none').map((f) => f.slug);
+
+  // Preserve previous ## Timeline entries instead of overwriting!
+  let existingTimeline = '';
+  if (fs.existsSync(mdPath)) {
+    const prev = fs.readFileSync(mdPath, 'utf8');
+    const idx = prev.indexOf('## Timeline');
+    if (idx !== -1) {
+      existingTimeline = prev.slice(idx + '## Timeline'.length).trim();
+    }
+  }
+  const newEntry = `- **${now.slice(0, 10)}** | MachiBox Ringi Gate — ${summaryNote}`;
+  const timelineBlock = existingTimeline ? `${existingTimeline}\n${newEntry}` : newEntry;
+
   const content = `---
 id: app-${appSlug}
 type: project
@@ -324,14 +345,8 @@ ${(spec.fields || []).map((f) => `- \`${f.slug}\` (${f.label}) — type: \`${f.t
 ---
 
 ## Timeline
-- **${now.slice(0, 10)}** | MachiBox Ringi Gate — ${summaryNote}
+${timelineBlock}
 `;
   fs.writeFileSync(mdPath, content, 'utf8');
-  // Background incremental sync to PGLite if installed
-  if (hasGbrainBinary()) {
-    getClient()
-      .then((c) => c?.importDir())
-      .catch(() => {});
-  }
   return mdPath;
 }

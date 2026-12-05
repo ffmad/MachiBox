@@ -19,7 +19,7 @@ async function main() {
   fs.rmSync(path.resolve(process.cwd(), 'gbrain-data'), { recursive: true, force: true });
 
   const brain = createGBrainClient({
-    extraEnv: {
+    env: {
       ...(process.env.GEMINI_API_KEY ? { GEMINI_API_KEY: process.env.GEMINI_API_KEY, GOOGLE_GENERATIVE_AI_API_KEY: process.env.GEMINI_API_KEY } : {}),
       ...(process.env.OPENAI_API_KEY ? { OPENAI_API_KEY: process.env.OPENAI_API_KEY } : {}),
     },

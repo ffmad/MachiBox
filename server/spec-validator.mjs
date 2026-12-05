@@ -7,7 +7,7 @@ const ALLOWED_PII = new Set(['none', 'name', 'phone', 'address', 'postal', 'birt
 const ALLOWED_VISIBILITY = new Set(['public', 'masked', 'district_only', 'clerk_only']);
 const ALLOWED_THEMES = new Set(['civic-paper', 'field-contrast', 'warm-town']);
 
-export function validateCivicSpec(spec) {
+export function validateCivicSpec(spec, { allowHashedPin = false } = {}) {
   const errors = [];
   if (!spec || typeof spec !== 'object') {
     return { valid: false, errors: ['Spec must be a JSON object'] };
@@ -47,7 +47,7 @@ export function validateCivicSpec(spec) {
 
   if (!spec.security || typeof spec.security !== 'object') {
     errors.push('security policy object is required');
-  } else {
+  } else if (!allowHashedPin) {
     if (!spec.security.clerkPin || !/^\d{4,8}$/.test(String(spec.security.clerkPin))) {
       errors.push('security.clerkPin must be a 4-8 digit PIN string');
     }

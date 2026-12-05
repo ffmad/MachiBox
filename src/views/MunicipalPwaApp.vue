@@ -62,44 +62,89 @@ const mascotLine = computed(() => {
   if (effectivelyOffline.value) {
     return lang.value === 'ja'
       ? {
-          headline: 'ネットなしでも動いてるよ！',
+          headline: 'ネットなしでも動きますばこ！',
           say: offlineQueue.value.length
-            ? `ローカルキャッシュで稼働中！未送信の更新 ${offlineQueue.value.length}件は通信が戻りしだい自動で役場SQLiteに同期するよ。`
-            : '地震などで通信が切れても、現場のスマホだけで名簿の閲覧と安否更新ができるよ！',
+            ? `ローカルキャッシュで稼働中ですばこ。未送信の更新 ${offlineQueue.value.length}件は通信が戻りしだい自動で同期しますばこ！`
+            : '地震などで通信が切れても、現場のスマホだけで名簿の確認と安否更新ができますばこ。',
         }
       : {
           headline: 'Zero internet? Still running!',
           say: offlineQueue.value.length
-            ? `Running from local PWA cache. ${offlineQueue.value.length} queued field update(s) will auto-sync when network returns!`
-            : 'Even after a quake knocks out the web, cached records & field status updates keep working locally.',
+            ? `Running from local PWA cache. ${offlineQueue.value.length} queued field update(s) will auto-sync when network returns.`
+            : 'Even after a quake knocks out the web, cached records & field updates keep working locally.',
         };
   }
   if (role.value === 'clerk' && pinVerified.value) {
     return lang.value === 'ja'
       ? {
-          headline: '職員モードOK！現場から1タップ更新！',
-          say: '安否・支援状況のボタンを押すと、役場Mac MiniのローカルSQLiteに即保存＆監査ログ記録されるよ。',
+          headline: 'おつかれさまです！職員モードですばこ！',
+          say: 'この名簿はPINを知っている職員さんだけが見られますばこ。1タップで安否状況を更新できますよ。',
         }
       : {
-          headline: 'Clerk PIN verified!',
-          say: 'Tap any field status button to save directly into City Hall’s local SQLite & immutable audit log.',
+          headline: 'Clerk mode verified!',
+          say: 'Only staff with the Clerk PIN can view full resident details. Tap any status to save locally.',
         };
   }
   return lang.value === 'ja'
     ? {
-        headline: '個人情報はしっかりマスク中！',
-        say: '公開ビューでは氏名・電話・住所番地・医療区分を隠してるよ。職員さんは右上の「職員モード」を押してね！',
+        headline: '個人情報はしっかり隠していますばこ！',
+        say: '公開画面ではお名前・お電話・医療情報を自動で隠していますばこ。担当職員さんは右上からPINで開いてください。',
       }
     : {
         headline: 'Citizen PII auto-masked!',
-        say: 'Public view hides names, phone numbers & health details. Tap Clerk PIN (2026) to unlock full field view.',
+        say: 'Public view masks names, phones & sensitive care details. Authorized staff can unlock with Clerk PIN.',
       };
 });
+
+async function hashPinLocal(pin) {
+  const text = `machibox_offline_v1:${props.slug}:${String(pin || '')}`;
+  if (window.crypto?.subtle) {
+    const buf = new TextEncoder().encode(text);
+    const digest = await window.crypto.subtle.digest('SHA-256', buf);
+    return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  // Fallback deterministic hash for non-HTTPS LAN testing
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
+}
 
 async function fetchRecords() {
   loading.value = true;
   loadError.value = '';
   usedOfflineCache.value = false;
+
+  // When offline (real or simulated), strictly verify Clerk PIN against stored hash before unlocking cache!
+  if (effectivelyOffline.value) {
+    const cachedRaw = localStorage.getItem(CACHE_KEY.value);
+    if (!cachedRaw) {
+      loadError.value = lang.value === 'ja' ? 'オフライン用キャッシュがまだありません。' : 'No offline cache available yet.';
+      loading.value = false;
+      return;
+    }
+    const cached = JSON.parse(cachedRaw);
+    if (role.value === 'clerk') {
+      const candidateHash = await hashPinLocal(clerkPin.value);
+      if (!cached.pinHash || candidateHash !== cached.pinHash) {
+        pinVerified.value = false;
+        pinError.value = lang.value === 'ja' ? 'PINが一致しません（オフライン認証拒否）' : 'Invalid Clerk PIN (offline verification rejected)';
+        showPinModal.value = true;
+        loading.value = false;
+        return;
+      }
+      pinVerified.value = true;
+      showPinModal.value = false;
+      pinError.value = '';
+    }
+    spec.value = cached.spec;
+    records.value = cached.records || [];
+    usedOfflineCache.value = true;
+    loading.value = false;
+    return;
+  }
 
   const endpoint =
     role.value === 'clerk'
@@ -112,9 +157,12 @@ async function fetchRecords() {
     const res = await fetch(endpoint, { headers });
     const data = await res.json();
 
-    if (res.status === 401) {
+    if (res.status === 401 || res.status === 429) {
       pinVerified.value = false;
-      pinError.value = lang.value === 'ja' ? 'PINが正しくありません（デモ用初期PIN: 2026）' : 'Invalid Clerk PIN (demo PIN: 2026)';
+      pinError.value =
+        res.status === 429
+          ? (lang.value === 'ja' ? 'PIN入力ミスの回数上限に達しました。少し待ってから再度お試しください。' : data.error)
+          : (lang.value === 'ja' ? '職員PINが正しくありません。' : 'Invalid Clerk PIN.');
       showPinModal.value = true;
       loading.value = false;
       return;
@@ -128,15 +176,24 @@ async function fetchRecords() {
       showPinModal.value = false;
       pinError.value = '';
     }
-    // Persist snapshot locally for earthquake/offline survival!
-    try {
-      localStorage.setItem(CACHE_KEY.value, JSON.stringify({ spec: data.spec, records: data.records, cachedAt: new Date().toISOString() }));
-    } catch {}
+    await persistCache();
   } catch (err) {
-    // Offline survival fallback!
+    // Real network outage fallback — STILL enforces offline PIN hash check for clerk role!
     const cachedRaw = localStorage.getItem(CACHE_KEY.value);
     if (cachedRaw) {
       const cached = JSON.parse(cachedRaw);
+      if (role.value === 'clerk') {
+        const candidateHash = await hashPinLocal(clerkPin.value);
+        if (!cached.pinHash || candidateHash !== cached.pinHash) {
+          pinVerified.value = false;
+          pinError.value = lang.value === 'ja' ? 'PINが一致しません（オフライン認証拒否）' : 'Invalid Clerk PIN (offline check failed)';
+          showPinModal.value = true;
+          loading.value = false;
+          return;
+        }
+        pinVerified.value = true;
+        showPinModal.value = false;
+      }
       spec.value = cached.spec;
       records.value = cached.records || [];
       usedOfflineCache.value = true;
@@ -170,7 +227,11 @@ async function submitPin() {
 
 async function persistCache() {
   try {
-    localStorage.setItem(CACHE_KEY.value, JSON.stringify({ spec: spec.value, records: records.value, cachedAt: new Date().toISOString() }));
+    const pinHash = role.value === 'clerk' && pinVerified.value ? await hashPinLocal(clerkPin.value) : null;
+    localStorage.setItem(
+      CACHE_KEY.value,
+      JSON.stringify({ spec: spec.value, records: records.value, pinHash, cachedAt: new Date().toISOString() })
+    );
   } catch {}
 }
 
@@ -247,6 +308,15 @@ async function quickUpdateStatus(record, newStatus) {
 
 async function updateCustomField(record, fieldSlug, value) {
   if (role.value !== 'clerk' || !pinVerified.value) return;
+  const patch = { [fieldSlug]: value };
+  if (effectivelyOffline.value) {
+    const idx = records.value.findIndex((r) => r.id === record.id);
+    if (idx !== -1) records.value[idx] = { ...records.value[idx], ...patch };
+    offlineQueue.value.push({ id: record.id, patch, queuedAt: new Date().toISOString() });
+    saveQueue();
+    await persistCache();
+    return;
+  }
   updatingId.value = record.id;
   try {
     const res = await fetch(`/api/apps/${props.slug}/records/${record.id}`, {
@@ -255,14 +325,19 @@ async function updateCustomField(record, fieldSlug, value) {
         'Content-Type': 'application/json',
         'X-Clerk-Pin': clerkPin.value,
       },
-      body: JSON.stringify({ [fieldSlug]: value }),
+      body: JSON.stringify(patch),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Update failed');
     const idx = records.value.findIndex((r) => r.id === record.id);
     if (idx !== -1) records.value[idx] = data.record;
-  } catch (err) {
-    alert(err.message);
+    await persistCache();
+  } catch {
+    const idx = records.value.findIndex((r) => r.id === record.id);
+    if (idx !== -1) records.value[idx] = { ...records.value[idx], ...patch };
+    offlineQueue.value.push({ id: record.id, patch, queuedAt: new Date().toISOString() });
+    saveQueue();
+    await persistCache();
   } finally {
     updatingId.value = null;
   }
@@ -516,7 +591,7 @@ onUnmounted(() => {
       <div class="card modal-card">
         <h2>🔒 {{ lang === 'ja' ? '職員PIN認証' : 'Clerk PIN Verification' }}</h2>
         <p class="modal-sub">
-          {{ lang === 'ja' ? '氏名・電話番号・要配慮情報を閲覧・更新するには4桁の職員PINを入力してください。（デモPIN: 2026）' : 'Enter the 4-digit municipal clerk PIN to unlock unmasked citizen PII and field editing. (Demo PIN: 2026)' }}
+          {{ lang === 'ja' ? '氏名・電話番号・要配慮情報を閲覧・更新するには、担当課で設定した職員PINを入力してください。' : 'Enter your municipal Clerk PIN to unlock unmasked citizen PII and field updates.' }}
         </p>
         <input
           v-model="clerkPin"
@@ -524,7 +599,7 @@ onUnmounted(() => {
           inputmode="numeric"
           maxlength="8"
           class="pin-input"
-          placeholder="2026"
+          placeholder="••••"
           @keyup.enter="submitPin"
         />
         <p v-if="pinError" class="err-msg">{{ pinError }}</p>

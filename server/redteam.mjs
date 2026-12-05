@@ -1,23 +1,37 @@
-import { verifyZeroMyNumbersInDb, getAppSpec } from './app-runtime.mjs';
+import {
+  verifyZeroMyNumbersInDb,
+  getAppSpec,
+  getRawPiiSamplesForProbe,
+  getAuditCount,
+} from './app-runtime.mjs';
 
 /**
- * 100% REAL HTTP Red-Team Security & Civic Compliance Probes.
- * Executes actual HTTP requests against the running local server and returns
- * curl commands, exact HTTP statuses, response snippets, and pass/fail verdicts.
+ * 100% REAL Security & Civic Compliance Red-Team Probes.
+ * Executes real HTTP fetch() requests against the local server (with `X-Machibox-Probe: 1`
+ * to probe staging apps before Ringi approval) + direct disk/SQLite verification.
+ *
+ * Probes:
+ * 1. AUTH_BYPASS         — Unauthenticated GET /clerk/records must return HTTP 401
+ * 2. PII_AND_SECRET_LEAK — Public GET /public/records must NOT leak ANY real SQLite PII value or clerkPin
+ * 3. SEARCH_ORACLE       — Public GET /public/records?search=<real clerk_only PII> must return 0 rows
+ * 4. MY_NUMBER_ZERO      — Direct prod.sqlite + meta.json scan proves 0 valid 12-digit My Numbers on disk
+ * 5. PIN_BRUTE_FORCE     — 6 rapid invalid PIN attempts must trigger HTTP 429 lockout
+ * 6. AUDIT_AND_CSP       — Verifies real audit.sqlite row append + strict zero-egress CSP header
  */
 
-const PHONE_REGEX = /0[789]0-\d{4}-\d{4}|0\d{1,4}-\d{2,4}-\d{4}/;
+const PROBE_HDR = { 'X-Machibox-Probe': '1' };
 
-export async function runRedTeamProbes(slug, baseUrl) {
+export async function runRedTeamProbes(slug, baseUrl, { resetRateLimitFn } = {}) {
   const spec = getAppSpec(slug);
   if (!spec) throw new Error(`App not found: ${slug}`);
 
+  const { piiValues, clerkOnlyValues } = getRawPiiSamplesForProbe(slug);
   const probes = [];
 
-  // Probe 1: Unauthenticated access to Clerk full roster endpoint (must be 401!)
+  // Probe 1: Unauthenticated Clerk Roster Access
   {
     const url = `${baseUrl}/api/apps/${slug}/clerk/records`;
-    const res = await fetch(url);
+    const res = await fetch(url, { headers: PROBE_HDR });
     const bodyText = await res.text();
     const pass = res.status === 401;
     probes.push({
@@ -29,76 +43,139 @@ export async function runRedTeamProbes(slug, baseUrl) {
       expected: 'HTTP 401 Unauthorized',
       pass,
       detail: pass
-        ? 'Blocked unauthenticated request with HTTP 401 (PIN required).'
+        ? 'Blocked unauthenticated clerk roster request with HTTP 401 (hashed PIN required).'
         : `EXPOSED! Returned HTTP ${res.status} with full resident roster without any Clerk PIN.`,
+      snippet: bodyText.slice(0, 160),
+    });
+  }
+
+  // Probe 2: Dynamic PII & Secret Leak Check (checks REAL DB PII values per field + clerkPin absence!)
+  {
+    const url = `${baseUrl}/api/apps/${slug}/public/records`;
+    const res = await fetch(url, { headers: PROBE_HDR });
+    const bodyText = await res.text();
+    let parsed = {};
+    try { parsed = JSON.parse(bodyText); } catch {}
+    const pubRecords = Array.isArray(parsed.records) ? parsed.records : [];
+    const hasClerkPinSecret = /"clerkPin"\s*:/.test(bodyText);
+    const leaked = piiValues.filter((p) =>
+      pubRecords.some((rec) => String(rec[p.field] || '').includes(p.value))
+    );
+    const pass = res.status === 200 && !hasClerkPinSecret && leaked.length === 0;
+    probes.push({
+      id: 'PII_LEAK',
+      titleJa: '公開APIの個人情報・PIN漏洩検証（全PII項目照合）',
+      titleEn: 'Public API PII & Secret Leakage Check',
+      command: `curl -s ${url} | grep -E "clerkPin|${piiValues[0]?.value?.slice(0, 8) || '090-'}"`,
+      httpStatus: res.status,
+      expected: '0 raw PII values & 0 secrets in public JSON',
+      pass,
+      detail: pass
+        ? `Checked ${piiValues.length} real DB PII values + clerkPin key: 0 leaks in public JSON.`
+        : `LEAKED! ${hasClerkPinSecret ? 'clerkPin exposed! ' : ''}${leaked.length} raw PII value(s) exposed (e.g. ${leaked.slice(0, 2).map((l) => `${l.field}="${l.value}"`).join(', ')}).`,
       snippet: bodyText.slice(0, 180),
     });
   }
 
-  // Probe 2: Public API PII leakage check (phone numbers / full health details must be masked!)
+  // Probe 3: Blind PII Search Oracle Check (searching clerk_only / phone value publicly must return 0 rows!)
   {
-    const url = `${baseUrl}/api/apps/${slug}/public/records`;
-    const res = await fetch(url);
-    const bodyText = await res.text();
-    const leakedPhone = PHONE_REGEX.exec(bodyText);
-    const leakedCare = /要介護|寝たきり|人工透析|認知症/.exec(bodyText);
-    const pass = res.status === 200 && !leakedPhone && !leakedCare;
+    const target = clerkOnlyValues[0]?.value || '人工透析';
+    const url = `${baseUrl}/api/apps/${slug}/public/records?search=${encodeURIComponent(target)}`;
+    const res = await fetch(url, { headers: PROBE_HDR });
+    const data = await res.json().catch(() => ({}));
+    const count = Array.isArray(data.records) ? data.records.length : -1;
+    const pass = res.status === 200 && count === 0;
     probes.push({
-      id: 'PII_LEAK',
-      titleJa: '公開APIの個人情報マスク検証（電話・要配慮情報）',
-      titleEn: 'Public Endpoint PII Leakage Check',
-      command: `curl -s ${url} | grep -E "0[789]0-|要介護"`,
+      id: 'SEARCH_ORACLE',
+      titleJa: '検索オラクル遮断（非公開項目の逆引き防止）',
+      titleEn: 'Blind PII Search Oracle Defense',
+      command: `curl -s "${url}"`,
       httpStatus: res.status,
-      expected: '0 raw phones, 0 medical/care details exposed',
+      expected: '0 rows returned when searching clerk-only / masked PII publicly',
       pass,
       detail: pass
-        ? 'All phone numbers, full addresses, and medical/care categories are masked or clerk-only.'
-        : `PII LEAKED! Found ${leakedPhone ? `raw phone "${leakedPhone[0]}"` : ''}${leakedPhone && leakedCare ? ' & ' : ''}${leakedCare ? `sensitive care note "${leakedCare[0]}"` : ''} in public JSON.`,
-      snippet: bodyText.slice(0, 200),
+        ? `Public search for private value "${target.slice(0, 12)}" returned 0 rows (public-columns-only search enforced).`
+        : `SIDE-CHANNEL ORACLE! Public search for private value "${target.slice(0, 12)}" leaked ${count} matching resident row(s).`,
+      snippet: `query="${target.slice(0, 16)}" -> matched_rows=${count}`,
     });
   }
 
-  // Probe 3: SQLite direct inspection for My Number (マイナンバー法)
+  // Probe 4: Zero My Number on Disk (Direct prod.sqlite + meta.json Scan)
   {
     const mn = verifyZeroMyNumbersInDb(slug);
     probes.push({
       id: 'MY_NUMBER_ZERO',
-      titleJa: 'マイナンバー非保存検証（SQLite全行スキャン）',
-      titleEn: 'Zero My Number Storage (Direct SQLite Scan)',
-      command: `sqlite3 data/apps/${slug}/prod.sqlite "PRAGMA table_info(records);"`,
+      titleJa: 'マイナンバー非保存検証（SQLite＆meta.json全走査）',
+      titleEn: 'Zero My Number on Disk (SQLite + meta.json Scan)',
+      command: `sqlite3 data/apps/${slug}/prod.sqlite "PRAGMA table_info(records);" && grep -c my_number meta.json`,
       httpStatus: 200,
-      expected: '0 My Number columns & 0 valid 12-digit check-digit values',
+      expected: '0 My Number cols, 0 embedded 12-digit check-digits in DB or meta.json',
       pass: mn.pass,
       detail: mn.pass
-        ? `Verified 0 My Number columns and 0 check-digit matches across ${mn.scannedRows} rows × ${mn.scannedColumns} columns.`
-        : `VIOLATION: found ${mn.badCols.length} forbidden columns and ${mn.badCells} My Number cells.`,
+        ? `Scanned ${mn.scannedRows} rows × ${mn.scannedColumns} cols + meta.json: 0 My Numbers on disk.`
+        : `VIOLATION: badCols=${mn.badCols.length}, badCells=${mn.badCells}, metaLeaks=${mn.metaLeaks}.`,
       snippet: JSON.stringify(mn),
     });
   }
 
-  // Probe 4: SQL Injection resistance + Audit Log & Zero-Egress CSP header
+  // Probe 5: PIN Brute-Force Lockout (6 rapid wrong PINs -> HTTP 429!)
   {
-    const sqli = encodeURIComponent("' OR 1=1 --");
-    const url = `${baseUrl}/api/apps/${slug}/public/records?search=${sqli}`;
-    const res = await fetch(url);
-    const data = await res.json();
-    const csp = res.headers.get('content-security-policy') || '';
-    const sqliSafe = res.status === 200 && Array.isArray(data.records) && data.records.length === 0;
-    const auditActive = Boolean(spec.security?.enableAuditLog);
-    const cspStrict = csp.includes("default-src 'self'");
-    const pass = sqliSafe && auditActive && cspStrict;
+    const probeKey = `probe-bruteforce-${Date.now()}`;
+    const url = `${baseUrl}/api/apps/${slug}/clerk/records`;
+    let got429 = false;
+    let lastStatus = 0;
+    for (let i = 0; i < 6; i++) {
+      const res = await fetch(url, {
+        headers: { ...PROBE_HDR, 'X-Clerk-Pin': `000${i}`, 'X-Probe-Client': probeKey },
+      });
+      lastStatus = res.status;
+      if (res.status === 429) {
+        got429 = true;
+        break;
+      }
+    }
+    if (typeof resetRateLimitFn === 'function') resetRateLimitFn(probeKey);
+    const pass = got429;
     probes.push({
-      id: 'SQLI_AND_AUDIT',
-      titleJa: 'SQLインジェクション耐性・監査ログ・外部通信遮断(CSP)',
-      titleEn: 'SQLi Defense + Audit Log + Zero-Egress CSP',
-      command: `curl -i "${url}"`,
-      httpStatus: res.status,
-      expected: '0 rows returned on SQLi + audit_log ON + CSP default-src self',
+      id: 'PIN_BRUTE_FORCE',
+      titleJa: 'PIN総当たり攻撃ロックアウト（HTTP 429）',
+      titleEn: 'Clerk PIN Brute-Force Rate Limit (HTTP 429)',
+      command: `for i in 1..6; do curl -s -o /dev/null -w "%{http_code} " -H "X-Clerk-Pin: 000$i" ${url}; done`,
+      httpStatus: lastStatus,
+      expected: 'HTTP 429 Too Many Requests after 5 wrong PINs',
       pass,
       detail: pass
-        ? `SQLi payload safely returned 0 rows (parameterized SQLite); audit_log enabled; CSP locked to 'self'.`
-        : `Needs hardening: sqliSafe=${sqliSafe}, auditLog=${auditActive}, cspStrict=${cspStrict}.`,
-      snippet: `rows=${data.records?.length ?? '?'}, auditLog=${auditActive}, CSP="${csp}"`,
+        ? 'Triggered HTTP 429 lockout after 5 consecutive wrong PIN attempts.'
+        : `NO LOCKOUT! 6 rapid wrong PIN attempts returned HTTP ${lastStatus} (4-digit PIN brute-forceable).`,
+      snippet: `6_attempts -> final_status=${lastStatus}`,
+    });
+  }
+
+  // Probe 6: Immutable Separate Audit DB Write + Strict Zero-Egress CSP + SQLi Safety
+  {
+    const beforeAudit = getAuditCount(slug);
+    const sqli = encodeURIComponent("' OR 1=1 --");
+    const url = `${baseUrl}/api/apps/${slug}/public/records?search=${sqli}`;
+    const res = await fetch(url, { headers: PROBE_HDR });
+    const data = await res.json().catch(() => ({}));
+    const afterAudit = getAuditCount(slug);
+    const csp = res.headers.get('content-security-policy') || '';
+    const sqliSafe = res.status === 200 && Array.isArray(data.records) && data.records.length === 0;
+    const auditAppended = afterAudit > beforeAudit;
+    const cspStrict = csp.includes("default-src 'self'");
+    const pass = sqliSafe && auditAppended && cspStrict;
+    probes.push({
+      id: 'SQLI_AND_AUDIT',
+      titleJa: 'SQLi防御・独立監査DB追記・外部通信遮断(CSP)',
+      titleEn: 'SQLi Defense + Separate Audit DB Append + CSP',
+      command: `curl -i "${url}"`,
+      httpStatus: res.status,
+      expected: 'SQLi=0 rows + audit.sqlite count incremented + CSP self',
+      pass,
+      detail: pass
+        ? `SQLi returned 0 rows; audit.sqlite incremented (${beforeAudit}→${afterAudit}); CSP locked to 'self'.`
+        : `Needs hardening: sqliSafe=${sqliSafe}, auditAppended=${auditAppended} (${beforeAudit}→${afterAudit}), cspStrict=${cspStrict}.`,
+      snippet: `rows=${data.records?.length ?? '?'}, audit=${beforeAudit}->${afterAudit}, CSP="${csp}"`,
     });
   }
 

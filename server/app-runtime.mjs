@@ -1,41 +1,76 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { validateCivicSpec, validateMigrationSql, maskValueByPolicy } from './spec-validator.mjs';
-import { isValidMyNumber } from './kami-excel.mjs';
+import { findEmbeddedMyNumbers } from './kami-excel.mjs';
 import { recordAppInBrain } from './gbrain-bridge.mjs';
 
 /**
- * Isolated per-app SQLite Runtime + VACUUM INTO Shadow Migration & Instant Rollback.
- * Each municipal app owns its own directory:
- *   data/apps/<slug>/prod.sqlite
- *   data/apps/<slug>/spec.json
- *   data/apps/<slug>/history/v<N>/{spec.json, ringi.json, snapshot.sqlite}
+ * Isolated per-app SQLite Runtime + Append-Only Audit DB + VACUUM INTO Shadow Migration & Instant Rollback.
+ *
+ * Security invariants:
+ * - Clerk PIN is stored as SHA-256 hash in meta.json (NEVER returned in public APIs or summaries!)
+ * - audit_log lives in a SEPARATE `audit.sqlite` so DB rollbacks NEVER erase historical audit records!
+ * - Public `?search=` queries ONLY fields with `publicVisibility === 'public'` (no blind PII search oracle!)
+ * - Unapproved `staging` apps reject normal traffic until stamped 承認 (`meta.status === 'live'`)
  */
 
 const APPS_ROOT = path.resolve(process.cwd(), 'data/apps');
 fs.mkdirSync(APPS_ROOT, { recursive: true });
 
-function appDir(slug) {
-  return path.join(APPS_ROOT, slug);
+function appDir(slug) { return path.join(APPS_ROOT, slug); }
+function dbPath(slug) { return path.join(appDir(slug), 'prod.sqlite'); }
+function auditDbPath(slug) { return path.join(appDir(slug), 'audit.sqlite'); }
+function specPath(slug) { return path.join(appDir(slug), 'spec.json'); }
+function metaPath(slug) { return path.join(appDir(slug), 'meta.json'); }
+function historyDir(slug) { return path.join(appDir(slug), 'history'); }
+
+export function hashPin(pin) {
+  return crypto.createHash('sha256').update(`machibox_pin_v1:${String(pin ?? '')}`).digest('hex');
 }
-function dbPath(slug) {
-  return path.join(appDir(slug), 'prod.sqlite');
-}
-function specPath(slug) {
-  return path.join(appDir(slug), 'spec.json');
-}
-function metaPath(slug) {
-  return path.join(appDir(slug), 'meta.json');
-}
-function historyDir(slug) {
-  return path.join(appDir(slug), 'history');
+
+/**
+ * Strips sensitive fields (such as clerkPin) from civic-spec before ANY HTTP response!
+ */
+export function sanitizeSpecForClient(spec) {
+  if (!spec) return null;
+  const clone = JSON.parse(JSON.stringify(spec));
+  if (clone.security) {
+    delete clone.security.clerkPin;
+  }
+  return clone;
 }
 
 function openDb(filePath) {
   const db = new DatabaseSync(filePath);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
   return db;
+}
+
+function openAuditDb(slug) {
+  const p = auditDbPath(slug);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  const db = openDb(p);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS audit_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor TEXT NOT NULL,
+      action TEXT NOT NULL,
+      detail TEXT NOT NULL,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+  `);
+  return db;
+}
+
+export function appendAudit(slug, actor, action, detail) {
+  const db = openAuditDb(slug);
+  try {
+    db.prepare('INSERT INTO audit_log (actor, action, detail) VALUES (?, ?, ?)').run(actor, action, detail);
+  } finally {
+    db.close();
+  }
 }
 
 function ensureSafeIdentifier(name) {
@@ -72,7 +107,7 @@ export function getAppSpec(slug) {
 
 export function getAppMeta(slug) {
   const p = metaPath(slug);
-  if (!fs.existsSync(p)) return { status: 'draft', versions: [] };
+  if (!fs.existsSync(p)) return { status: 'draft', versions: [], maxVersion: 1 };
   return JSON.parse(fs.readFileSync(p, 'utf8'));
 }
 
@@ -80,9 +115,24 @@ function saveAppMeta(slug, meta) {
   fs.writeFileSync(metaPath(slug), JSON.stringify(meta, null, 2), 'utf8');
 }
 
-export function getAppSummary(slug) {
+export function verifyClerkPin(slug, candidatePin) {
+  const meta = getAppMeta(slug);
   const spec = getAppSpec(slug);
-  if (!spec) return null;
+  if (meta.clerkPinHash) {
+    const actual = Buffer.from(hashPin(candidatePin));
+    const expected = Buffer.from(meta.clerkPinHash);
+    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+  }
+  if (spec?.security?.clerkPin) {
+    return String(candidatePin || '') === String(spec.security.clerkPin);
+  }
+  return false;
+}
+
+export function getAppSummary(slug) {
+  const rawSpec = getAppSpec(slug);
+  if (!rawSpec) return null;
+  const spec = sanitizeSpecForClient(rawSpec);
   const meta = getAppMeta(slug);
   let rowCount = 0;
   let auditCount = 0;
@@ -90,9 +140,16 @@ export function getAppSummary(slug) {
     const db = openDb(dbPath(slug));
     try {
       rowCount = db.prepare('SELECT COUNT(*) AS c FROM records').get().c;
-      auditCount = db.prepare('SELECT COUNT(*) AS c FROM audit_log').get().c;
     } finally {
       db.close();
+    }
+  }
+  if (fs.existsSync(auditDbPath(slug))) {
+    const adb = openAuditDb(slug);
+    try {
+      auditCount = adb.prepare('SELECT COUNT(*) AS c FROM audit_log').get().c;
+    } finally {
+      adb.close();
     }
   }
   return {
@@ -110,14 +167,13 @@ export function getAppSummary(slug) {
     rowCount,
     auditCount,
     fieldCount: (spec.fields || []).length,
-    security: spec.security,
+    security: spec.security, // clerkPin stripped!
     versions: meta.versions || [],
   };
 }
 
 /**
- * Provision a brand-new municipal app with its own dedicated SQLite database
- * and import cleaned Excel rows directly into `records`.
+ * Provision a brand-new municipal app with its own dedicated SQLite DB + separate immutable audit.sqlite.
  */
 export function provisionApp({ spec, rows = [], blockedColumns = [], importStats = {} }) {
   const check = validateCivicSpec(spec);
@@ -126,16 +182,22 @@ export function provisionApp({ spec, rows = [], blockedColumns = [], importStats
   }
 
   const slug = spec.slug;
+  const rawPin = String(spec.security.clerkPin || '2026');
+  const pinHash = hashPin(rawPin);
+
+  // Strip plaintext clerkPin before writing spec.json to disk!
+  const storedSpec = sanitizeSpecForClient(spec);
+  storedSpec.version = 1;
+
   const dir = appDir(slug);
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(historyDir(slug), { recursive: true });
 
-  spec.version = 1;
-  fs.writeFileSync(specPath(slug), JSON.stringify(spec, null, 2), 'utf8');
+  fs.writeFileSync(specPath(slug), JSON.stringify(storedSpec, null, 2), 'utf8');
 
   const db = openDb(dbPath(slug));
   try {
-    const colDefs = spec.fields.map((f) => `${ensureSafeIdentifier(f.slug)} TEXT DEFAULT ''`).join(', ');
+    const colDefs = storedSpec.fields.map((f) => `${ensureSafeIdentifier(f.slug)} TEXT DEFAULT ''`).join(', ');
     db.exec(`
       CREATE TABLE records (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -143,52 +205,51 @@ export function provisionApp({ spec, rows = [], blockedColumns = [], importStats
         created_at TEXT DEFAULT (datetime('now')),
         updated_at TEXT DEFAULT (datetime('now'))
       );
-      CREATE TABLE audit_log (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        actor TEXT NOT NULL,
-        action TEXT NOT NULL,
-        detail TEXT NOT NULL,
-        created_at TEXT DEFAULT (datetime('now'))
-      );
     `);
 
-    const fieldSlugs = spec.fields.map((f) => ensureSafeIdentifier(f.slug));
+    const fieldSlugs = storedSpec.fields.map((f) => ensureSafeIdentifier(f.slug));
     const placeholders = fieldSlugs.map(() => '?').join(', ');
     const insertStmt = db.prepare(`INSERT INTO records (${fieldSlugs.join(', ')}) VALUES (${placeholders})`);
 
     for (const row of rows) {
       const vals = fieldSlugs.map((s) => {
         if (s === 'evacuation_status' && !row[s]) {
-          const f = spec.fields.find((x) => x.slug === s);
+          const f = storedSpec.fields.find((x) => x.slug === s);
           return f?.options?.[0] || '未確認';
         }
         return String(row[s] ?? '');
       });
       insertStmt.run(...vals);
     }
-
-    db.prepare('INSERT INTO audit_log (actor, action, detail) VALUES (?, ?, ?)').run(
-      'machibox-factory',
-      'PROVISION_FROM_EXCEL',
-      `Imported ${rows.length} rows locally. Blocked columns: ${blockedColumns.map((b) => b.label).join(', ') || 'none'}.`
-    );
   } finally {
     db.close();
   }
 
+  appendAudit(
+    slug,
+    'machibox-factory',
+    'PROVISION_FROM_EXCEL',
+    `Imported ${rows.length} rows locally. Refused columns: ${blockedColumns.map((b) => b.label).join(', ') || 'none'}.`
+  );
+
   const now = new Date().toISOString();
   const snapPath = path.join(historyDir(slug), 'v1', 'snapshot.sqlite');
   createSnapshot(slug, snapPath);
-  fs.writeFileSync(path.join(historyDir(slug), 'v1', 'spec.json'), JSON.stringify(spec, null, 2));
+  fs.writeFileSync(path.join(historyDir(slug), 'v1', 'spec.json'), JSON.stringify(storedSpec, null, 2));
+
+  // Strip rawPreviewRows before writing meta.json (zero raw Excel cells persisted in meta!)
+  const { rawPreviewRows: _omitted, ...safeStats } = importStats || {};
 
   saveAppMeta(slug, {
     status: 'staging',
+    clerkPinHash: pinHash,
+    maxVersion: 1,
     createdAt: now,
     lastBackupAt: now,
     approvedAt: null,
     approverName: null,
     blockedColumns,
-    importStats,
+    importStats: safeStats,
     versions: [
       {
         version: 1,
@@ -202,36 +263,21 @@ export function provisionApp({ spec, rows = [], blockedColumns = [], importStats
   return getAppSummary(slug);
 }
 
-/**
- * Update spec in-place (used during staging auto-harden before approval).
- */
 export function updateAppSpec(slug, newSpec, auditDetail = 'Updated civic-spec.json') {
-  const check = validateCivicSpec(newSpec);
+  const sanitized = sanitizeSpecForClient(newSpec);
+  const check = validateCivicSpec(sanitized, { allowHashedPin: true });
   if (!check.valid) throw new Error(`Invalid spec: ${check.errors.join('; ')}`);
-  fs.writeFileSync(specPath(slug), JSON.stringify(newSpec, null, 2), 'utf8');
-  const db = openDb(dbPath(slug));
-  try {
-    db.prepare('INSERT INTO audit_log (actor, action, detail) VALUES (?, ?, ?)').run(
-      'machibox-security-agent',
-      'SPEC_PATCHED',
-      auditDetail
-    );
-  } finally {
-    db.close();
-  }
-  return newSpec;
+  fs.writeFileSync(specPath(slug), JSON.stringify(sanitized, null, 2), 'utf8');
+  appendAudit(slug, 'machibox-security-agent', 'SPEC_PATCHED', auditDetail);
+  return sanitized;
 }
 
-/**
- * Ringi / Kairan Approval Gate (承認ハンコ): marks app LIVE and records in GBrain!
- */
-export function approveAndPublishApp(slug, { approverName = '課長（町役場）', ringiSummary = 'Initial security-verified deployment', probeReport = null }) {
+export function approveAndPublishApp(slug, { approverName = '佐藤 課長（防災福祉課）', ringiSummary = 'Initial security-verified deployment', probeReport = null }) {
   const spec = getAppSpec(slug);
   if (!spec) throw new Error(`App not found: ${slug}`);
   const meta = getAppMeta(slug);
   const now = new Date().toISOString();
 
-  // Save Ringi record & fresh snapshot
   const vDir = path.join(historyDir(slug), `v${spec.version || 1}`);
   fs.mkdirSync(vDir, { recursive: true });
   const snapPath = path.join(vDir, 'snapshot.sqlite');
@@ -248,40 +294,31 @@ export function approveAndPublishApp(slug, { approverName = '課長（町役場�
   meta.lastBackupAt = now;
   saveAppMeta(slug, meta);
 
-  const db = openDb(dbPath(slug));
-  try {
-    db.prepare('INSERT INTO audit_log (actor, action, detail) VALUES (?, ?, ?)').run(
-      approverName,
-      'RINGI_APPROVED_DEPLOY',
-      `Stamped 承認 (v${spec.version || 1}): ${ringiSummary}`
-    );
-  } finally {
-    db.close();
-  }
-
+  appendAudit(slug, approverName, 'RINGI_APPROVED_DEPLOY', `Stamped 承認 (v${spec.version || 1}): ${ringiSummary}`);
   recordAppInBrain(slug, spec, `Stamped 承認 by ${approverName}: ${ringiSummary}`);
   return getAppSummary(slug);
 }
 
 /**
- * Query records respecting role (public vs clerk) and active civic-spec.json security policy.
+ * Query records with strict Ringi staging gate, PIN hash verification,
+ * and zero-oracle public search (public `?search=` searches ONLY `publicVisibility === 'public'` columns!).
  */
-export function queryRecords(slug, { role = 'public', pin = '', search = '', district = '' }) {
+export function queryRecords(slug, { role = 'public', pin = '', search = '', district = '', allowStagingProbe = false }) {
   const spec = getAppSpec(slug);
   if (!spec) return { status: 404, error: 'App not found' };
+  const meta = getAppMeta(slug);
+
+  // Enforce Ringi approval gate: staging apps refuse live requests unless running local red-team probe!
+  if (meta.status !== 'live' && !allowStagingProbe) {
+    return {
+      status: 403,
+      error: 'App is in STAGING and awaiting Ringi 承認 approval stamp (稟議承認前のため公開停止中)',
+    };
+  }
 
   if (role === 'clerk' && spec.security.requirePinForFullRoster) {
-    if (String(pin || '') !== String(spec.security.clerkPin)) {
-      const db = openDb(dbPath(slug));
-      try {
-        db.prepare('INSERT INTO audit_log (actor, action, detail) VALUES (?, ?, ?)').run(
-          'anonymous',
-          'AUTH_BLOCKED_401',
-          'Rejected unauthenticated/invalid PIN request to clerk roster'
-        );
-      } finally {
-        db.close();
-      }
+    if (!verifyClerkPin(slug, pin)) {
+      appendAudit(slug, 'anonymous', 'AUTH_BLOCKED_401', 'Rejected unauthenticated/invalid PIN request to clerk roster');
       return { status: 401, error: 'Clerk PIN required (職員PIN認証が必要です)' };
     }
   }
@@ -289,6 +326,12 @@ export function queryRecords(slug, { role = 'public', pin = '', search = '', dis
   const db = openDb(dbPath(slug));
   try {
     const fieldSlugs = spec.fields.map((f) => ensureSafeIdentifier(f.slug));
+    // Anti-Search-Oracle: when role === 'public' and maskPiiInPublic is ON, ONLY search truly public columns!
+    const searchableSlugs =
+      role === 'public' && spec.security.maskPiiInPublic
+        ? spec.fields.filter((f) => f.publicVisibility === 'public').map((f) => ensureSafeIdentifier(f.slug))
+        : fieldSlugs;
+
     const whereClauses = [];
     const params = [];
 
@@ -297,20 +340,23 @@ export function queryRecords(slug, { role = 'public', pin = '', search = '', dis
       params.push(district);
     }
     if (search) {
-      // Strictly parameterized LIKE search (immune to SQL injection!)
-      const likeExprs = fieldSlugs.map((c) => `${c} LIKE ?`).join(' OR ');
+      if (searchableSlugs.length === 0) {
+        return { status: 200, spec: sanitizeSpecForClient(spec), records: [], total: 0 };
+      }
+      const likeExprs = searchableSlugs.map((c) => `${c} LIKE ?`).join(' OR ');
       whereClauses.push(`(${likeExprs})`);
-      for (let i = 0; i < fieldSlugs.length; i++) params.push(`%${search}%`);
+      for (let i = 0; i < searchableSlugs.length; i++) params.push(`%${search}%`);
     }
 
     const whereSql = whereClauses.length ? `WHERE ${whereClauses.join(' AND ')}` : '';
     const rows = db.prepare(`SELECT * FROM records ${whereSql} ORDER BY id DESC`).all(...params);
 
-    if (role === 'clerk' && spec.security.enableAuditLog) {
-      db.prepare('INSERT INTO audit_log (actor, action, detail) VALUES (?, ?, ?)').run(
-        'clerk-pin',
-        'READ_FULL_ROSTER',
-        `Viewed ${rows.length} full records${search ? ` (search="${search.slice(0, 30)}")` : ''}`
+    if (spec.security.enableAuditLog) {
+      appendAudit(
+        slug,
+        role === 'clerk' ? 'clerk-pin' : 'public-view',
+        role === 'clerk' ? 'READ_FULL_ROSTER' : 'READ_PUBLIC_SUMMARY',
+        `Viewed ${rows.length} ${role} records${search ? ` (search="${search.slice(0, 30)}")` : ''}`
       );
     }
 
@@ -325,7 +371,12 @@ export function queryRecords(slug, { role = 'public', pin = '', search = '', dis
           })
         : rows;
 
-    return { status: 200, spec, records: outputRows, total: outputRows.length };
+    return {
+      status: 200,
+      spec: sanitizeSpecForClient(spec),
+      records: outputRows,
+      total: outputRows.length,
+    };
   } finally {
     db.close();
   }
@@ -334,14 +385,15 @@ export function queryRecords(slug, { role = 'public', pin = '', search = '', dis
 export function createRecord(slug, payload, { pin = '' } = {}) {
   const spec = getAppSpec(slug);
   if (!spec) return { status: 404, error: 'App not found' };
-  if (spec.security.requirePinForFullRoster && String(pin) !== String(spec.security.clerkPin)) {
+  const meta = getAppMeta(slug);
+  if (meta.status !== 'live') return { status: 403, error: 'App awaiting Ringi approval' };
+  if (spec.security.requirePinForFullRoster && !verifyClerkPin(slug, pin)) {
     return { status: 401, error: 'Clerk PIN required to create records' };
   }
 
-  // Reject any accidental My Number entry even at runtime!
   for (const [k, v] of Object.entries(payload || {})) {
-    if (isValidMyNumber(v)) {
-      return { status: 400, error: `My Number detected in field "${k}" — strictly prohibited by My Number Act (番号法)` };
+    if (findEmbeddedMyNumbers(v).length > 0) {
+      return { status: 400, error: `My Number detected in field "${k}" — prohibited by My Number Act (番号法)` };
     }
   }
 
@@ -353,11 +405,7 @@ export function createRecord(slug, payload, { pin = '' } = {}) {
     const info = db.prepare(`INSERT INTO records (${fieldSlugs.join(', ')}) VALUES (${placeholders})`).run(...vals);
 
     if (spec.security.enableAuditLog) {
-      db.prepare('INSERT INTO audit_log (actor, action, detail) VALUES (?, ?, ?)').run(
-        'clerk-pin',
-        'CREATE_RECORD',
-        `Created record #${info.lastInsertRowid}`
-      );
+      appendAudit(slug, 'clerk-pin', 'CREATE_RECORD', `Created record #${info.lastInsertRowid}`);
     }
     const created = db.prepare('SELECT * FROM records WHERE id = ?').get(info.lastInsertRowid);
     return { status: 201, record: created };
@@ -369,12 +417,14 @@ export function createRecord(slug, payload, { pin = '' } = {}) {
 export function updateRecord(slug, id, payload, { pin = '' } = {}) {
   const spec = getAppSpec(slug);
   if (!spec) return { status: 404, error: 'App not found' };
-  if (spec.security.requirePinForFullRoster && String(pin) !== String(spec.security.clerkPin)) {
+  const meta = getAppMeta(slug);
+  if (meta.status !== 'live') return { status: 403, error: 'App awaiting Ringi approval' };
+  if (spec.security.requirePinForFullRoster && !verifyClerkPin(slug, pin)) {
     return { status: 401, error: 'Clerk PIN required to update records' };
   }
 
   for (const [k, v] of Object.entries(payload || {})) {
-    if (isValidMyNumber(v)) {
+    if (findEmbeddedMyNumbers(v).length > 0) {
       return { status: 400, error: `My Number detected in "${k}" — prohibited` };
     }
   }
@@ -390,11 +440,7 @@ export function updateRecord(slug, id, payload, { pin = '' } = {}) {
     db.prepare(`UPDATE records SET ${setSql}, updated_at = datetime('now') WHERE id = ?`).run(...vals, Number(id));
 
     if (spec.security.enableAuditLog) {
-      db.prepare('INSERT INTO audit_log (actor, action, detail) VALUES (?, ?, ?)').run(
-        'clerk-pin',
-        'UPDATE_RECORD',
-        `Updated record #${id} (${entries.map(([k]) => k).join(', ')})`
-      );
+      appendAudit(slug, 'clerk-pin', 'UPDATE_RECORD', `Updated record #${id} (${entries.map(([k]) => k).join(', ')})`);
     }
     const updated = db.prepare('SELECT * FROM records WHERE id = ?').get(Number(id));
     return { status: 200, record: updated };
@@ -404,8 +450,8 @@ export function updateRecord(slug, id, payload, { pin = '' } = {}) {
 }
 
 export function getAuditLog(slug, limit = 40) {
-  if (!fs.existsSync(dbPath(slug))) return [];
-  const db = openDb(dbPath(slug));
+  if (!fs.existsSync(auditDbPath(slug))) return [];
+  const db = openAuditDb(slug);
   try {
     return db.prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT ?').all(limit);
   } finally {
@@ -413,8 +459,18 @@ export function getAuditLog(slug, limit = 40) {
   }
 }
 
+export function getAuditCount(slug) {
+  if (!fs.existsSync(auditDbPath(slug))) return 0;
+  const db = openAuditDb(slug);
+  try {
+    return db.prepare('SELECT COUNT(*) AS c FROM audit_log').get().c;
+  } finally {
+    db.close();
+  }
+}
+
 /**
- * Inspect prod.sqlite directly to prove zero My Number columns or check-digit values exist.
+ * Direct disk & SQLite scan proving ZERO valid 12-digit My Numbers exist in prod.sqlite OR meta.json!
  */
 export function verifyZeroMyNumbersInDb(slug) {
   const db = openDb(dbPath(slug));
@@ -426,15 +482,22 @@ export function verifyZeroMyNumbersInDb(slug) {
     for (const r of rows) {
       for (const [k, v] of Object.entries(r)) {
         if (k === 'id' || k === 'created_at' || k === 'updated_at') continue;
-        if (isValidMyNumber(v)) badCells++;
+        if (findEmbeddedMyNumbers(v).length > 0) badCells++;
       }
     }
+    // Also scan meta.json on disk!
+    let metaLeaks = 0;
+    if (fs.existsSync(metaPath(slug))) {
+      const metaRaw = fs.readFileSync(metaPath(slug), 'utf8');
+      metaLeaks = findEmbeddedMyNumbers(metaRaw).length;
+    }
     return {
-      pass: badCols.length === 0 && badCells === 0,
+      pass: badCols.length === 0 && badCells === 0 && metaLeaks === 0,
       scannedRows: rows.length,
       scannedColumns: cols.length,
       badCols: badCols.map((c) => c.name),
       badCells,
+      metaLeaks,
     };
   } finally {
     db.close();
@@ -442,20 +505,53 @@ export function verifyZeroMyNumbersInDb(slug) {
 }
 
 /**
- * DAY-2 MIGRATION — STEP A: Test on a REAL SQLite Shadow Clone (`VACUUM INTO shadow.sqlite`)
- * Never touches prod.sqlite until the manager stamps 承認!
+ * Extract ground-truth sensitive PII sample values directly from SQLite for dynamic red-team verification.
+ */
+const PLACEHOLDER_DEFAULTS = new Set(['未確認', '未入力', '不要', 'なし', '通常', '—', '-']);
+
+export function getRawPiiSamplesForProbe(slug) {
+  const spec = getAppSpec(slug);
+  if (!spec || !fs.existsSync(dbPath(slug))) return { piiValues: [], clerkOnlyValues: [] };
+  const db = openDb(dbPath(slug));
+  try {
+    const rows = db.prepare('SELECT * FROM records LIMIT 5').all();
+    const piiValues = [];
+    const clerkOnlyValues = [];
+    for (const f of spec.fields) {
+      if (f.pii === 'none') continue;
+      for (const r of rows) {
+        const val = String(r[f.slug] || '').trim();
+        if (val.length >= 3 && !PLACEHOLDER_DEFAULTS.has(val)) {
+          piiValues.push({ field: f.slug, pii: f.pii, value: val });
+          if (f.pii === 'sensitive_health' || f.pii === 'phone' || f.publicVisibility === 'clerk_only') {
+            clerkOnlyValues.push({ field: f.slug, value: val });
+          }
+          break;
+        }
+      }
+    }
+    return { piiValues, clerkOnlyValues };
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * DAY-2 MIGRATION — STEP A: Test on REAL SQLite Shadow Clone (`VACUUM INTO shadow.sqlite`)
  */
 export function testShadowMigration(slug, plan) {
   const spec = getAppSpec(slug);
   if (!spec) throw new Error(`App not found: ${slug}`);
+  const meta = getAppMeta(slug);
 
   const sqlCheck = validateMigrationSql(plan.sql);
   if (!sqlCheck.valid) {
     throw new Error(`Unsafe migration SQL rejected: ${sqlCheck.error}`);
   }
 
+  const nextVersion = Math.max(meta.maxVersion || spec.version || 1, spec.version || 1) + 1;
   const candidateSpec = JSON.parse(JSON.stringify(spec));
-  candidateSpec.version = (spec.version || 1) + 1;
+  candidateSpec.version = nextVersion;
   candidateSpec.fields.push({
     slug: plan.field.slug,
     label: plan.field.label,
@@ -466,12 +562,11 @@ export function testShadowMigration(slug, plan) {
     required: false,
   });
 
-  const specCheck = validateCivicSpec(candidateSpec);
+  const specCheck = validateCivicSpec(candidateSpec, { allowHashedPin: true });
   if (!specCheck.valid) {
     throw new Error(`Candidate spec invalid: ${specCheck.errors.join('; ')}`);
   }
 
-  // Clone live prod.sqlite -> shadow.sqlite via VACUUM INTO
   const shadowFile = path.join(appDir(slug), 'shadow.sqlite');
   createSnapshot(slug, shadowFile);
 
@@ -503,17 +598,14 @@ export function testShadowMigration(slug, plan) {
     candidateSpec,
     specDiff: {
       fromVersion: spec.version || 1,
-      toVersion: candidateSpec.version,
+      toVersion: nextVersion,
       addedField: plan.field,
       sql: plan.sql,
     },
   };
 }
 
-/**
- * DAY-2 MIGRATION — STEP B: Manager stamps 承認 (Approve) -> snapshot pre-change DB -> apply live!
- */
-export function applyShadowMigration(slug, { plan, approverName = '課長（町役場）' }) {
+export function applyShadowMigration(slug, { plan, approverName = '佐藤 課長（防災福祉課）' }) {
   const shadowResult = testShadowMigration(slug, plan);
   if (!shadowResult.passed) {
     throw new Error('Shadow migration verification failed — refusing to touch production DB');
@@ -524,27 +616,29 @@ export function applyShadowMigration(slug, { plan, approverName = '課長（町�
   const nextVersion = shadowResult.candidateSpec.version;
   const now = new Date().toISOString();
 
-  // 1. Guarantee rollback snapshot of prevVersion exists BEFORE mutating prod.sqlite
+  // Save pre-mutation rollback snapshot of prevVersion
   const prevSnap = path.join(historyDir(slug), `v${prevVersion}`, 'snapshot.sqlite');
   createSnapshot(slug, prevSnap);
   fs.writeFileSync(path.join(historyDir(slug), `v${prevVersion}`, 'spec.json'), JSON.stringify(currentSpec, null, 2));
 
-  // 2. Apply verified SQL statements to prod.sqlite
+  // Apply verified additive SQL statements to prod.sqlite
   const db = openDb(dbPath(slug));
   try {
     for (const stmt of shadowResult.sqlStatements) {
       db.exec(stmt);
     }
-    db.prepare('INSERT INTO audit_log (actor, action, detail) VALUES (?, ?, ?)').run(
-      approverName,
-      'DAY2_MIGRATION_APPLIED',
-      `Stamped 承認 (v${prevVersion} → v${nextVersion}): ${plan.ringiTitleJa} | ${shadowResult.rowsAfter} rows migrated, 0 lost`
-    );
   } finally {
     db.close();
   }
 
-  // 3. Persist new spec + new version snapshot + Ringi approval file
+  // Record in SEPARATE immutable audit.sqlite!
+  appendAudit(
+    slug,
+    approverName,
+    'DAY2_MIGRATION_APPLIED',
+    `Stamped 承認 (v${prevVersion} → v${nextVersion}): ${plan.ringiTitleJa} | ${shadowResult.rowsAfter} rows migrated, 0 lost`
+  );
+
   fs.writeFileSync(specPath(slug), JSON.stringify(shadowResult.candidateSpec, null, 2), 'utf8');
   const nextDir = path.join(historyDir(slug), `v${nextVersion}`);
   fs.mkdirSync(nextDir, { recursive: true });
@@ -557,11 +651,12 @@ export function applyShadowMigration(slug, { plan, approverName = '課長（町�
   );
 
   const meta = getAppMeta(slug);
+  meta.maxVersion = Math.max(meta.maxVersion || 1, nextVersion);
   meta.lastBackupAt = now;
   meta.approvedAt = now;
   meta.approverName = approverName;
   meta.versions = [
-    ...(meta.versions || []),
+    ...(meta.versions || []).filter((v) => v.version !== nextVersion),
     {
       version: nextVersion,
       createdAt: now,
@@ -576,22 +671,24 @@ export function applyShadowMigration(slug, { plan, approverName = '課長（町�
 }
 
 /**
- * 1-Click Rollback: restores both SQLite database AND civic-spec.json from history/v<targetVersion>!
+ * 1-Click Rollback: restores prod.sqlite + spec.json atomically while PRESERVING immutable audit.sqlite!
  */
-export function rollbackApp(slug, targetVersion, approverName = '課長（町役場）') {
+export function rollbackApp(slug, targetVersion, approverName = '佐藤 課長（防災福祉課）') {
   const spec = getAppSpec(slug);
   if (!spec) throw new Error(`App not found: ${slug}`);
   const currentVersion = spec.version || 1;
-  const vNum = targetVersion || Math.max(1, currentVersion - 1);
+  const vNum = targetVersion == null ? Math.max(1, currentVersion - 1) : Number(targetVersion);
+  if (!Number.isInteger(vNum) || vNum < 1) {
+    throw new Error('targetVersion must be a positive integer');
+  }
+
   const vDir = path.join(historyDir(slug), `v${vNum}`);
   const snapFile = path.join(vDir, 'snapshot.sqlite');
   const oldSpecFile = path.join(vDir, 'spec.json');
-
   if (!fs.existsSync(snapFile) || !fs.existsSync(oldSpecFile)) {
     throw new Error(`Rollback snapshot v${vNum} not found`);
   }
 
-  // Remove WAL/SHM sidecars cleanly before restoring snapshot
   for (const suffix of ['', '-wal', '-shm']) {
     const p = `${dbPath(slug)}${suffix}`;
     if (fs.existsSync(p)) fs.unlinkSync(p);
@@ -600,16 +697,13 @@ export function rollbackApp(slug, targetVersion, approverName = '課長（町役
   const restoredSpec = JSON.parse(fs.readFileSync(oldSpecFile, 'utf8'));
   fs.writeFileSync(specPath(slug), JSON.stringify(restoredSpec, null, 2), 'utf8');
 
-  const db = openDb(dbPath(slug));
-  try {
-    db.prepare('INSERT INTO audit_log (actor, action, detail) VALUES (?, ?, ?)').run(
-      approverName,
-      'ROLLBACK_EXECUTED',
-      `Rolled back from v${currentVersion} → v${vNum} (SQLite DB + spec restored atomically)`
-    );
-  } finally {
-    db.close();
-  }
+  // Append rollback event into SEPARATE immutable audit.sqlite (prior v2 audit entries remain intact!)
+  appendAudit(
+    slug,
+    approverName,
+    'ROLLBACK_EXECUTED',
+    `Rolled back prod.sqlite + spec from v${currentVersion} → v${vNum} (immutable audit.sqlite preserved)`
+  );
 
   const meta = getAppMeta(slug);
   meta.lastRollbackAt = new Date().toISOString();

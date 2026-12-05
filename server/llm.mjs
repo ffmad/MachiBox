@@ -17,7 +17,7 @@ const runtimeKeys = {
 
 export function setRuntimeKeys(keys = {}) {
   for (const k of Object.keys(runtimeKeys)) {
-    if (typeof keys[k] === 'string') {
+    if (typeof keys[k] === 'string' && keys[k].trim()) {
       runtimeKeys[k] = keys[k].trim();
     }
   }
@@ -250,7 +250,25 @@ export async function compileCivicSpec({
   forceReplay = false,
 }) {
   const isEvac = /避難|要支援|evac|名簿/i.test(`${schemaSummary.filename} ${problemText}`);
-  const slug = isEvac ? 'hinan-meibo' : 'machi-ledger';
+  const isRoad = /道路|街灯|修繕|road|park|311/i.test(`${schemaSummary.filename} ${problemText}`);
+  let slug = 'machi-ledger';
+  if (isEvac) slug = 'hinan-meibo';
+  else if (isRoad) slug = 'road-repair';
+  else {
+    const stem = String(schemaSummary.filename || 'app')
+      .replace(/\.[^.]+$/, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 24);
+    slug = stem && stem.length >= 2 ? `${stem}-${Date.now().toString(36).slice(-3)}` : `civic-${Date.now().toString(36).slice(-4)}`;
+  }
+
+  const safetyAns = answers?.safety || [];
+  const painAns = answers?.pain_points || [];
+  const wantsLocalOnly = safetyAns.length === 0 || safetyAns.includes('local_only');
+  const wantsOffline = painAns.length === 0 || painAns.includes('offline_quake') || painAns.includes('field_phone');
+  const wantsRingi = safetyAns.length === 0 || safetyAns.includes('ringi_gate');
 
   const baseFields = schemaSummary.columns.map((c) => {
     let publicVisibility = 'public';
@@ -303,9 +321,11 @@ export async function compileCivicSpec({
       requirePinForFullRoster: !unhardenedDraft,
       maskPiiInPublic: !unhardenedDraft,
       enableAuditLog: !unhardenedDraft,
+      enablePinRateLimit: !unhardenedDraft,
       blockMyNumber: true,
-      lanOnlyDefault: true,
-      offlinePwaEnabled: true,
+      lanOnlyDefault: wantsLocalOnly,
+      offlinePwaEnabled: wantsOffline,
+      ringiGateRequired: wantsRingi,
     },
     gbrainCitations: (brainHits || []).slice(0, 4).map((b) => `[[${b.slug}]]`),
     answersSummary: answers || {},
@@ -376,19 +396,31 @@ export async function autoHardenSpec({ spec, failedProbes, brainRegulations = []
         reasonEn: 'Enabled mandatory Clerk PIN authentication to block unauthenticated roster reads (HTTP 401).',
       });
     }
-    if (probe.id === 'PII_LEAK') {
-      patched.security.maskPiiInPublic = true;
-      for (const f of patched.fields) {
-        if (f.pii === 'phone' || f.pii === 'name' || f.pii === 'email') f.publicVisibility = 'masked';
-        else if (f.pii === 'address' || f.pii === 'postal') f.publicVisibility = 'district_only';
-        else if (f.pii === 'birthdate' || f.pii === 'sensitive_health') f.publicVisibility = 'clerk_only';
+    if (probe.id === 'PII_LEAK' || probe.id === 'SEARCH_ORACLE') {
+      if (!patched.security.maskPiiInPublic) {
+        patched.security.maskPiiInPublic = true;
+        for (const f of patched.fields) {
+          if (f.pii === 'phone' || f.pii === 'name' || f.pii === 'email') f.publicVisibility = 'masked';
+          else if (f.pii === 'address' || f.pii === 'postal') f.publicVisibility = 'district_only';
+          else if (f.pii === 'birthdate' || f.pii === 'sensitive_health') f.publicVisibility = 'clerk_only';
+        }
+        changes.push({
+          field: 'security.maskPiiInPublic + public search scope',
+          before: 'public (unmasked + full-table search)',
+          after: 'masked / clerk_only + public-column-only search',
+          reasonJa: '公開APIの個人情報マスクと、非公開項目の検索オラクル遮断を有効化しました。',
+          reasonEn: 'Enforced field-level PII masking and restricted public ?search= to non-PII columns only.',
+        });
       }
+    }
+    if (probe.id === 'PIN_BRUTE_FORCE') {
+      patched.security.enablePinRateLimit = true;
       changes.push({
-        field: 'security.maskPiiInPublic + field policies',
-        before: 'public (unmasked)',
-        after: 'masked / district_only / clerk_only',
-        reasonJa: '公開APIから氏名・電話番号・住所番地・要配慮医療情報を自動マスクしました。',
-        reasonEn: 'Enforced field-level PII masking on public endpoints (APPI / 個人情報保護法 compliance).',
+        field: 'security.enablePinRateLimit',
+        before: false,
+        after: true,
+        reasonJa: '職員PINの総当たり試行を5回でロックアウト（HTTP 429）するよう保護しました。',
+        reasonEn: 'Enabled HTTP 429 rate-limit lockout after 5 wrong Clerk PIN attempts.',
       });
     }
     if (probe.id === 'SQLI_AND_AUDIT') {
@@ -397,8 +429,8 @@ export async function autoHardenSpec({ spec, failedProbes, brainRegulations = []
         field: 'security.enableAuditLog',
         before: false,
         after: true,
-        reasonJa: '改ざん防止の監査ログ（audit_log）と厳格なCSPを有効化しました。',
-        reasonEn: 'Activated immutable SQLite audit_log recording and strict zero-egress CSP headers.',
+        reasonJa: '独立した監査ログDB（audit.sqlite）への追記と厳格なCSPを有効化しました。',
+        reasonEn: 'Activated append-only separate audit.sqlite logging and strict zero-egress CSP headers.',
       });
     }
   }

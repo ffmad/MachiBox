@@ -1,7 +1,7 @@
 # MachiBox (まちボックス)
 
 **A Software Factory in a Box for Japanese Town Halls.**  
-Turn messy municipal *Kami-Excel* (`神Excel`) spreadsheets into security-verified, spec-driven **Vue 3 PWAs + local SQLite** running on a single **\$599 Mac Mini** inside City Hall — with **garrytan/gbrain (PGLite)** municipal legal knowledge, live HTTP red-team security probes, a Japanese **Ringi / Kairan (`稟議書` / `回覧`) Hanko `承認`** deploy gate, and **shadow SQLite Day-2 migrations with 1-click rollback**.
+Turn messy municipal *Kami-Excel* (`神Excel`) spreadsheets into security-verified, spec-driven **Vue 3 PWAs + local SQLite** running on a single **\$599 Mac Mini** inside City Hall — with **garrytan/gbrain (PGLite + pgvector)** municipal legal knowledge, **6 live HTTP & disk red-team probes**, a Japanese **Ringi / Kairan (`稟議書` / `回覧`) Hanko `承認`** deploy gate, and **shadow SQLite Day-2 migrations with 1-click rollback**.
 
 > **Synthetic Data Notice:** All bundled sample spreadsheets (`sample-data/hinan-yoshien-meibo-kami-excel.xlsx`, `sample-data/road-repair-kami-excel.xlsx`) contain **100% synthetic resident records, phone numbers, addresses, and check-digit-valid synthetic My Numbers** for demonstration and testing only. Zero real citizen data is included.
 
@@ -9,60 +9,52 @@ Turn messy municipal *Kami-Excel* (`神Excel`) spreadsheets into security-verifi
 
 ## 60-Second Judge Setup (No Docker, No Postgres, Works With or Without API Keys)
 
-**Requirement:** Node.js `>= 24` (uses built-in `node:sqlite`).
+**Requirement:** Node.js `>= 24` (uses built-in `node:sqlite`; enforced by `npm run preflight`).
 
 ```bash
-git clone <repo-url> && cd compile15
 npm install
-npm run verify      # Runs all 7 real end-to-end verification gates (~3s)
-npm run build && npm run start
+npm run build
+npm run verify      # Runs all 8 hardened E2E verification gates (~3s)
+npm run start       # Launches MachiBox at http://localhost:3150
 ```
 
-Open **`http://localhost:3150`** in your browser.
+Open **`http://localhost:3150`** in your browser. *(Demo Clerk PIN for newly provisioned sample apps: `2026` — stored as a SHA-256 hash on disk and never exposed in public API responses or the public PWA UI.)*
 
-* **Zero-Key Replay Mode (Default if `.env` has no keys):** Every single pipeline step—Kami-Excel parsing, My Number check-digit refusal, SQLite provisioning, real HTTP red-team exploit probes (`RED → fix → GREEN`), Ringi `承認` stamp deploy, isolated PWA + QR code, `VACUUM INTO` shadow DB migration, and 1-click rollback—runs **100% for real** on your laptop with clearly labeled Replay Mode for LLM calls.
-* **Live LLM Mode:** Copy `.env.example` to `.env` and add **any one** key (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY`), or enter it in the UI **Keys/QR** settings modal.
-* **Full `garrytan/gbrain` + PGLite Index:**
+* **Zero-Key Replay Mode (Default when `.env` has no keys):** Every pipeline step—Kami-Excel parsing, local My Number check-digit refusal, isolated SQLite provisioning, 6 real HTTP & disk security probes (`RED → fix → 6/6 GREEN`), Ringi `承認` stamp deploy, standalone per-app PWA + QR code, `VACUUM INTO` shadow DB migration, and 1-click rollback—runs **100% locally** with clearly labeled Replay Mode for LLM calls.
+* **Live LLM Mode:** Copy `.env.example` to `.env` and add **any one** key (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY`), or paste a runtime key in the UI **Keys/QR** settings modal.
+* **Full `garrytan/gbrain` + PGLite (+ optional `pgvector` HNSW):**
   ```bash
-  bash gbrain-engine/install.sh   # Installs official standalone gbrain binary + PGLite
-  npm run brain:index             # Indexes all 17 Japanese municipal .md playbooks & laws
+  bash gbrain-engine/install.sh   # Installs official standalone gbrain binary + embedded PGLite
+  npm run brain:index             # Keyless PGLite + Japanese CJK FTS + [[wikilinks]] graph
+  npm run brain:embed             # Optional: embeds all 145 chunks into PGLite pgvector HNSW (needs GEMINI or OPENAI key)
   ```
+  *(Without installing the binary, MachiBox automatically uses its built-in local Markdown + `[[wikilinks]]` graph fallback over `brain/`.)*
 * **Optional Private Phone PWA Install over HTTPS (Tailscale Serve):**
   ```bash
   tailscale serve --bg --https=3150 http://127.0.0.1:3150
   ```
-  MachiBox automatically detects the active Tailscale Serve HTTPS endpoint and encodes it into the QR code so field staff phones can install the generated municipal app as a real offline-capable PWA without exposing citizen PII to the public internet.
+  MachiBox detects a `tailscale serve` HTTPS endpoint pointing at its port and encodes it into the QR code so field staff phones can install `/a/<slug>` as a real offline-capable PWA without exposing citizen PII to the public internet.
 
 ---
 
 ## What's Real vs. Scoped (Judge Verification Table)
 
-| Capability | Status | Proof / Implementation |
+| Capability | Status | Exact Implementation & Verification |
 |---|---|---|
-| **Kami-Excel (`神Excel`) Local Parser** | **100% Real** | `server/kami-excel.mjs` — strips merged banners, converts `和暦` (昭和/平成/令和) → ISO dates, normalizes full-width → half-width, fills `〃` ditto marks |
-| **Local PII & My Number (`マイナンバー`) Refusal** | **100% Real** | Validates official 12-digit Modulo-11 check digit (`平成26年総務省令第85号`) locally; hard-refuses My Number columns before SQLite write; **0 raw rows ever leave City Hall** |
-| **Spec-Driven Hardened Runtime** | **100% Real** | **"AI writes `civic-spec.json`; MachiBox owns the runtime."** Validated by `server/spec-validator.mjs`, rendered as standalone Vue 3 PWA (`/a/:slug`) with dedicated `prod.sqlite` + manifest + offline Service Worker |
-| **Live HTTP Red-Team Probes & Auto-Harden** | **100% Real** | `server/redteam.mjs` executes actual `fetch()` requests (`AUTH_BYPASS`, `PII_LEAK`, `MY_NUMBER_ZERO`, `SQLI_AND_AUDIT`) → fails `RED` on draft → patches spec → passes `4/4 GREEN` |
-| **Ringi / Kairan (`稟議書`) Deploy Gate** | **100% Real** | `POST /api/factory/approve/:slug` refuses publishing unless `4/4` live probes pass; saves `ringi.json` + SQLite snapshot + immutable `audit_log` + updates GBrain |
-| **Day-2 Shadow DB Migration & 1-Click Rollback** | **100% Real** | `server/app-runtime.mjs` clones `prod.sqlite` via **`VACUUM INTO shadow.sqlite`**, executes additive SQL migration, verifies `0 rows lost`, applies on `承認` stamp, and restores both DB + spec on rollback |
-| **`garrytan/gbrain` + PGLite Municipal Brain** | **100% Real** | 17 verified Japanese municipal `.md` files (12 use cases + 4 Japanese legal guides + index) indexed into embedded PGLite (`84 chunks`, `66 [[wikilinks]]`, native CJK Japanese FTS) |
-| **Backups Beyond Local Disk** | **Documented** | Snapshots live in `data/apps/<slug>/history/vN/snapshot.sqlite`; in production, sync to encrypted USB or a second municipal box (`Export Sovereign Pack` included) |
+| **Kami-Excel (`神Excel`) Local Parser** | **100% Real** | `server/kami-excel.mjs` (using patched SheetJS `xlsx@0.20.3`, 0 `npm audit` vulns) — strips merged title banners, converts `和暦` (`昭和/平成/令和`) → ISO dates, normalizes full-width → half-width (preserving katakana `ー`), fills `〃` ditto marks |
+| **Local PII & My Number (`マイナンバー`) Refusal** | **100% Real** | Validates official 12-digit Modulo-11 check digit (`平成26年総務省令第85号`), including embedded free-text (`備考`) detection. Refuses My Number columns & redacts previews before anything touches disk (`prod.sqlite` or `meta.json`). **0 raw resident rows sent to cloud LLMs.** |
+| **Spec-Driven Hardened Runtime** | **100% Real** | Validated `civic-spec.json` (`server/spec-validator.mjs`) rendered by a fixed hardened Vue 3 PWA (`/a/:slug` with server-side dynamic PWA manifest injection) + dedicated `prod.sqlite`. Clerk PIN is SHA-256 hashed (`meta.json`), never returned in public APIs, verified against stored hash offline, and Service Worker never caches `/api/*`. |
+| **6 Real Security Probes & Auto-Harden** | **100% Real** | `server/redteam.mjs`: (1) `AUTH_BYPASS` (401), (2) `PII_LEAK` (dynamic diff against ALL real DB PII values + `clerkPin` absence), (3) `SEARCH_ORACLE` (public `?search=` restricted to public columns only), (4) `MY_NUMBER_ZERO` (direct `prod.sqlite` + `meta.json` scan), (5) `PIN_BRUTE_FORCE` (HTTP `429` lockout after 5 wrong PINs), (6) `AUDIT_AND_CSP` (real `audit.sqlite` append + CSP `'self'`). |
+| **Ringi / Kairan (`稟議書`) Deploy Gate** | **100% Real** | Staging apps refuse normal traffic (`HTTP 403`) until `POST /api/factory/approve/:slug` verifies `6/6` probes GREEN, writes `ringi.json` + snapshot, stamps animated `承認` in the 3-slot Kairan grid, and flips `status: live`. |
+| **Day-2 Shadow Migration, Immutable Audit & Rollback** | **100% Real** | Clones `prod.sqlite` via `VACUUM INTO shadow.sqlite`, validates strict additive `ALTER TABLE` allowlist, proves `0 rows lost`, applies + re-probes on `承認`, rolls back DB + spec monotonically while preserving a **separate append-only `audit.sqlite`**. |
+| **`garrytan/gbrain` + PGLite Municipal Brain** | **100% Real** | 17 tracked Markdown files (`12 use-cases/`, `4 regulations/`, `index.md`) indexed into embedded PGLite (`17 pages`, `145 chunks`, `66 [[wikilinks]]`, `99 tags`; `145/145 pgvector` when `brain:embed` is run) with live backlinks & graph modal. Runtime app logs in `brain/apps/` are gitignored. |
+| **Sovereign Export & Offsite Backups** | **Real JSON + Local SQLite** | `GET /api/apps/:slug/export` exports `summary`, `spec` (PIN-free), `auditLog`, and `records` (masked publicly, or full with `X-Clerk-Pin`). Local snapshots live in `data/apps/<slug>/history/vN/snapshot.sqlite`; for real town halls, copy `data/apps/<slug>/` to encrypted USB or a second box. |
 
 ---
 
 ## Why This Matters for Japanese Municipalities
 
-* **Hero Use Case — Evacuation-Assistance Roster (`避難行動要支援者名簿`):** Legally mandated list of elderly/disabled residents needing evacuation help (`災害対策基本法`). Today it lives in fragile *Kami-Excel* sheets, contains critical PII, must be usable on phones in the field, and **must survive when the internet goes down after an earthquake**—justifying a local Mac Mini box + offline PWA.
-* **Three-Layer Network Separation (`三層分離`) & My Number Act:** Defaults to City Hall LAN / private Tailnet (never exposing PII to the open web) and mathematically blocks My Number columns locally before any write or LLM call.
-* **Why not kintone?** kintone is cloud SaaS and still requires staff or consultants to manually build and maintain every app. MachiBox goes from raw *Kami-Excel* to a security-probed, offline-capable local appliance app with safe Day-2 migrations.
-* **Who pays?** Japan's ~200 *"ひとり情シス"* (0–1 IT staff) small towns (*町村*), purchased via existing local IT vendors well below Japan's raised **¥1.5M small-contract threshold (`少額随意契約`, `令和7年政令第94号`)**—no public tender required.
-
----
-
-## Architecture
-
-* `server/` — Node 24 native `http` + `node:sqlite` backend (`kami-excel.mjs`, `spec-validator.mjs`, `app-runtime.mjs`, `redteam.mjs`, `gbrain-bridge.mjs`, `llm.mjs`, `index.mjs`)
-* `src/` — 50+-friendly Vue 3 PWA (`StudioApp.vue`, `MunicipalPwaApp.vue`, Konpe-inspired `MachibakoSays.vue`, animated `RingiStamp.vue`)
-* `brain/` — 17 GBrain-formatted Markdown files (`12 use-cases/`, `4 regulations/`, `index.md`, plus auto-recorded `apps/`)
-* `gbrain-engine/` — Official standalone `garrytan/gbrain` installer, Node 24 warm MCP-stdio PGLite client, and smoke test
-* `scripts/` — `preflight.mjs`, `generate-kami-excel.mjs`, `index-gbrain.mjs`, `verify-e2e.mjs`
+* **Hero Use Case — Evacuation-Assistance Roster (`避難行動要支援者名簿`):** Legally mandated list of residents needing help evacuating (`災害対策基本法`). It lives in messy *Kami-Excel*, holds sensitive PII, must be usable on field phones, and **must keep working when the internet dies after an earthquake**—justifying a local Mac Mini box + offline-queued PWA.
+* **Three-Layer Network Separation (`三層分離`) & My Number Act:** Defaults to Town Hall LAN / private Tailnet (no public internet exposure) and mathematically blocks My Number columns locally before any write or LLM call.
+* **Why not kintone?** kintone is cloud SaaS and still requires staff or consultants to build and maintain every app. MachiBox goes from raw *Kami-Excel* to a security-probed, offline-capable local appliance app with safe Day-2 migrations.
+* **Who pays?** Small Japanese towns (*町村*) with tiny IT teams (often 1–3 staff), deployed through local IT vendors below small-contract procurement thresholds (*少額随意契約*, see `brain/regulations/procurement-ringi-kairan.md`).

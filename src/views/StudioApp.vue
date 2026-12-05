@@ -84,8 +84,21 @@ async function launchFromBrainPlaybook(uc) {
   } else if (/road|道路/i.test(uc.slug + uc.title)) {
     await loadSampleExcel('roads');
   } else {
-    await loadSampleExcel('evacuation');
+    importData.value = null;
     problemText.value = `${uc.title} — ${uc.excerpt}`;
+    customWhisper.value = lang.value === 'ja'
+      ? {
+          pose: 'happy',
+          headline: `「${uc.title.slice(0, 14)}…」ですね！`,
+          say: 'この業務のExcelファイル（.xlsx / .csv）をここにアップロードしていただければ、すぐ設計を始めますばこ！',
+          sub: `参照プレイブック: [[${uc.slug}]]`,
+        }
+      : {
+          pose: 'happy',
+          headline: `Ready for ${uc.title.slice(0, 26)}!`,
+          say: 'Upload your town’s .xlsx or .csv for this workflow, and I’ll inspect it locally right away!',
+          sub: `Playbook loaded: [[${uc.slug}]]`,
+        };
   }
 }
 
@@ -98,7 +111,7 @@ const activeBrainDoc = ref(null);
 // Settings state
 const settingsPublicUrl = ref('');
 const settingsForceReplay = ref(false);
-const settingsKeys = ref({ GEMINI_API_KEY: '', OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '' });
+const settingsKeys = ref({ GEMINI_API_KEY: '', OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', OPENROUTER_API_KEY: '' });
 
 // Talkative Konpe-style Machibako voice & quick-ask chips
 const tipIndex = ref(0);
@@ -107,16 +120,16 @@ const customWhisper = ref(null); // { pose?, headline, say, sub }
 const quickChips = computed(() =>
   lang.value === 'ja'
     ? [
-        { id: 'mynumber', label: '💬 マイナンバーって？' },
+        { id: 'mynumber', label: '💬 なぜマイナンバーを除外？' },
         { id: 'quake', label: '📡 地震でネットが切れたら？' },
-        { id: 'rollback', label: '⏪ 失敗したら戻せる？' },
-        { id: 'macmini', label: '📦 なぜMac Mini？' },
+        { id: 'rollback', label: '⏪ 変更を間違えたら戻せる？' },
+        { id: 'macmini', label: '📦 なぜ役場の箱で動かすの？' },
       ]
     : [
         { id: 'mynumber', label: '💬 Why block My Number?' },
         { id: 'quake', label: '📡 What if Wi-Fi dies?' },
         { id: 'rollback', label: '⏪ Can I undo changes?' },
-        { id: 'macmini', label: '📦 Why a Mac Mini?' },
+        { id: 'macmini', label: '📦 Why a box in City Hall?' },
       ]
 );
 
@@ -124,52 +137,52 @@ function handleMachibakoChip(chip) {
   const jaMap = {
     mynumber: {
       pose: 'alert',
-      headline: '法律で絶対ダメなんだよ！',
-      say: 'マイナンバーは番号法（最大懲役4年）で一般アプリへの保存が禁止。だから役場のMacの中で見つけた瞬間に除外するよ！',
-      sub: '出典 GBrain: [[regulations/my-number-act]]（総務省令第85号チェックディジット検証）',
+      headline: '法律で取り扱いが厳しく制限されていますばこ！',
+      say: 'マイナンバーは一般業務の台帳に混ぜて保存できない決まりです。だから役場の箱の中で見つけた瞬間に自動で外しますばこ！',
+      sub: '出典 GBrain: [[regulations/my-number-act]]（チェックディジット検証）',
     },
     quake: {
       pose: 'working',
-      headline: 'ネットなしでも動くよ！',
-      say: 'スマホに入れたPWAと役場のMac MiniのSQLiteだけで稼働！通信断の間の安否更新もローカルに貯めて、復旧したら自動同期するよ。',
-      sub: '出典 GBrain: [[use-cases/01-evacuation-roster]] · Service Worker + ローカルキャッシュ',
+      headline: 'ネットが切れても動きますばこ！',
+      say: 'スマホに入れたPWAと役場のMac Miniだけで動き続けます。通信が切れている間の安否更新も、つながり次第自動で同期しますばこ。',
+      sub: '出典 GBrain: [[use-cases/01-evacuation-roster]]',
     },
     rollback: {
       pose: 'happy',
-      headline: '1クリックで元どおり！',
-      say: '変更のまえに本番SQLiteをまるごと複製（VACUUM INTO）して事前テスト！もし気に入らなければボタン1つで前のデータごと戻せるよ。',
-      sub: '出典 GBrain: [[regulations/procurement-ringi-kairan]] · 全変更を監査ログに記録',
+      headline: 'ボタンひとつで元どおりですばこ！',
+      say: '本番を触るまえにコピーDBでテストします。変更のあとでも1クリックで前の画面とデータに戻せて安心ですばこ！',
+      sub: '出典 GBrain: [[regulations/procurement-ringi-kairan]] · 独立監査DBに全記録を保存',
     },
     macmini: {
       pose: 'happy',
-      headline: '1台10万円台で役場に置けるよ！',
-      say: '住民の個人情報はクラウドに出さず役場の箱の中に。令和7年改正の少額随意契約（150万円未満）で入札なしに導入できる規模だよ！',
+      headline: '住民の大切な名簿を役場の外に出しませんばこ！',
+      say: 'クラウドに預けず役場の1台の箱で動かせるので、小さな町役場でも安心して運用できますばこ。',
       sub: '出典 GBrain: [[regulations/three-layer-separation]] · [[regulations/procurement-ringi-kairan]]',
     },
   };
   const enMap = {
     mynumber: {
       pose: 'alert',
-      headline: 'Strictly illegal outside Layer 1!',
-      say: 'Japan’s My Number Act carries up to 4 years prison for storing Individual Numbers in regular apps—so I verify the 12-digit check-digit locally and drop the column!',
+      headline: 'Restricted by Japan’s My Number Act!',
+      say: 'Individual Numbers cannot be stored in general municipal apps—so I verify the 12-digit check-digit locally and drop the column before saving.',
       sub: 'GBrain citation: [[regulations/my-number-act]]',
     },
     quake: {
       pose: 'working',
       headline: 'Keeps running with zero internet!',
-      say: 'The installed phone PWA + City Hall Mac Mini SQLite run completely offline. Status taps queue locally and auto-sync when power/network returns.',
+      say: 'The installed phone PWA + City Hall Mac Mini SQLite keep working offline. Field updates queue locally and auto-sync when connectivity returns.',
       sub: 'GBrain citation: [[use-cases/01-evacuation-roster]]',
     },
     rollback: {
       pose: 'happy',
       headline: '1-click undo — DB and all!',
-      say: 'Every Day-2 change runs on a VACUUM INTO shadow clone first. Before touching prod, I snapshot SQLite so you can roll back both schema and data anytime.',
+      say: 'Every Day-2 change runs on a VACUUM INTO shadow clone first. Rollback restores both schema and data while keeping audit.sqlite intact.',
       sub: 'GBrain citation: [[regulations/procurement-ringi-kairan]]',
     },
     macmini: {
       pose: 'happy',
-      headline: 'One $599 box — zero SaaS lock-in!',
-      say: 'Citizen PII never leaves City Hall, fitting Japan’s ~200 1-person IT towns and staying far below the ¥1.5M small-contract threshold (少額随意契約).',
+      headline: 'Citizen data stays inside City Hall!',
+      say: 'One affordable local box runs 24/7 with zero SaaS lock-in, aligned with Japanese municipal network separation guidelines.',
       sub: 'GBrain citation: [[regulations/three-layer-separation]]',
     },
   };
@@ -177,14 +190,14 @@ function handleMachibakoChip(chip) {
 }
 
 const tipsJa = [
-  { headline: 'まかせて！', say: '住民の氏名や電話番号は役場のMac Miniから一歩も外に出ないよ！AIには項目名だけ渡してるんだ。' },
-  { headline: '神Excelも得意だよ！', say: '和暦や「〃」や全角数字も、ぜんぶローカルで一瞬できれいに直すよ。' },
-  { headline: 'ハンコが公開スイッチ！', say: '稟議書に「承認」ハンコを押すまで本番には出ないから、50代の職員さんでも安心だよ！' },
-  { headline: '停電・通信断もOK！', say: 'スマホのPWAと役場Mac Miniだけで動き続けるから、災害の現場でも頼りにしてね！' },
+  { headline: 'おまかせくださいばこ！', say: '住民のお名前や電話番号は役場の箱から外に出ません。職員さんだけで安心して使えますばこ！' },
+  { headline: '神Excelもお手のものですばこ！', say: '和暦や「〃」や全角数字も、ぜんぶ自動で読みやすく整えますばこ。' },
+  { headline: 'ハンコを押すまで公開しませんばこ！', say: '課長さんの承認ハンコを押すまで本番には出ないので、何度でも安心して確認できますばこ。' },
+  { headline: '災害の現場でも動きますばこ！', say: 'ネットが切れてもスマホPWAから名簿を見られるので、避難支援の現場でも安心ですばこ。' },
 ];
 const tipsEn = [
   { headline: 'Leave it to me!', say: 'Zero resident rows ever leave City Hall—only masked column headers touch the LLM.' },
-  { headline: 'Kami-Excel? Easy!', say: 'I normalize 和暦 era dates, full-width digits, and 〃 dittos 100% locally.' },
+  { headline: 'Kami-Excel? Handled!', say: 'I normalize 和暦 era dates, full-width digits, and 〃 dittos 100% locally.' },
   { headline: 'Hanko = Deploy Gate!', say: 'Nothing goes live until you stamp 承認 on the Ringi sheet—and rollback is 1 click.' },
   { headline: 'Quake-proof local box!', say: 'Even if the internet goes dark, your Mac Mini and installed phone PWA keep running.' },
 ];
@@ -206,8 +219,8 @@ function selectTheme(th) {
   customWhisper.value = lang.value === 'ja'
     ? {
         pose: 'happy',
-        headline: 'いいデザインだね！',
-        say: `「${th.nameJa}」を選んだよ。次の画面で実際にセキュリティ攻撃テストをしてみよう！`,
+        headline: '見やすいデザインですねばこ！',
+        say: `「${th.nameJa}」を選びましたばこ。次は安全チェックを実行してみましょう！`,
         sub: th.descJa,
       }
     : {
@@ -234,29 +247,29 @@ const mascotSpeech = computed(() => {
   if (customWhisper.value) return customWhisper.value;
   if (busy.value) {
     return lang.value === 'ja'
-      ? { headline: 'いそいで調べてるよ…', say: '役場Mac Miniの中でローカル検証を進めています。ちょっと待っててね！', sub: '' }
+      ? { headline: 'いそいで確認していますばこ…', say: '役場の箱の中でローカル検査を進めています。少々お待ちくださいね。', sub: '' }
       : { headline: 'Working on it…', say: 'Running local verification on the City Hall Mac Mini.', sub: '' };
   }
   if (activeTab.value === 'brain') {
     return lang.value === 'ja'
       ? {
-          headline: 'ここがぼくの頭脳（GBrain）だよ！',
-          say: '日本の自治体事例12件と法律ルールをPGLiteでローカル検索できるよ。気になるカードを押してみて！',
+          headline: '自治体の知恵袋（GBrain）ですばこ！',
+          say: '日本の自治体事例12件とルールをローカル検索できます。気になるカードを押してみてくださいばこ！',
           sub: 'Markdown + [[wikilinks]] で法令どうしが繋がっています。',
         }
       : {
           headline: 'Meet my local Municipal GBrain!',
-          say: '12 real Japanese town hall playbooks + 4 laws indexed in embedded PGLite. Click any card to traverse [[wikilinks]]!',
-          sub: 'Powered by garrytan/gbrain (PGLite + CJK FTS).',
+          say: '12 real Japanese town hall playbooks + 4 legal guides indexed in embedded PGLite. Click any card to traverse [[wikilinks]]!',
+          sub: 'Powered by garrytan/gbrain (PGLite + pgvector + CJK FTS).',
         };
   }
   if (activeTab.value === 'manage') {
     if (day2PlanResult.value && !day2Stamped.value) {
       return lang.value === 'ja'
         ? {
-            headline: '0件ロス！安全に足せたよ！',
-            say: `シャドウDBで全${day2PlanResult.value.shadowResult.rowsAfter}件の移行テスト合格！ハンコを押せばスマホにも即反映するよ！`,
-            sub: '万が一のときも1クリックで前のバージョンとSQLiteデータに戻せます。',
+            headline: '0件ロス！安全に足せましたばこ！',
+            say: `コピーDBで全${day2PlanResult.value.shadowResult.rowsAfter}件の移行テスト合格です！ハンコを押せばスマホにも反映されますばこ。`,
+            sub: '万が一のときも1クリックで前のバージョンに戻せます（監査記録も消えません）。',
           }
         : {
             headline: '0 rows lost — shadow test passed!',
@@ -266,9 +279,9 @@ const mascotSpeech = computed(() => {
     }
     return lang.value === 'ja'
       ? {
-          headline: '運用もまかせて！',
-          say: '項目追加も「ふだんの日本語」で頼むだけ！まずはコピーDBで試してから安全に反映するよ。',
-          sub: 'QRコードをスマホで読み取ると現場用PWAとしてインストールできます。',
+          headline: '公開あとの変更もおまかせですばこ！',
+          say: '「車椅子介助を足したい」など普段の言葉で頼むだけ。先にコピーDBで試すので壊れませんばこ！',
+          sub: 'QRコードをスマホで読み取ると現場用PWAとしてホーム画面に入れられます。',
         }
       : {
           headline: 'Day-2 ops? Leave it to me!',
@@ -277,26 +290,26 @@ const mascotSpeech = computed(() => {
         };
   }
 
-  // Create wizard speech (Konpe cadence!)
+  // Create wizard speech (Polite ですばこ / RED alarm -> GREEN relief -> Stamped thanks!)
   if (step.value === 1) {
     if (importData.value?.blockedColumns?.length) {
       return lang.value === 'ja'
         ? {
-            headline: 'ちょっと待った！マイナンバー発見！',
-            say: '法律（番号法）で保存禁止だから、ローカルで自動除外したよ！和暦や「〃」もぜんぶ直しておいたよ。',
-            sub: `和暦 ${importData.value.stats.warekiConvertedCount}件・〃 ${importData.value.stats.dittoFilledCount}件を整形済み · 0件の住民データも外に出していません`,
+            headline: 'たいへん！マイナンバー列を見つけましたばこ！',
+            say: 'この名簿にはマイナンバーが入っていたので、保存せずに自動で外しましたばこ。和暦や「〃」も整えましたよ！',
+            sub: `和暦 ${importData.value.stats.warekiConvertedCount}件・〃 ${importData.value.stats.dittoFilledCount}件を自動整形済み · 住民データは1件も外へ送信しません`,
           }
         : {
             headline: 'Hold on — My Number column caught!',
-            say: 'Refused locally (20/20 valid check-digits) under Japan’s My Number Act! Also cleaned your Kami-Excel quirks.',
+            say: 'Refused locally under Japan’s My Number Act before saving anything to disk! Also cleaned your Kami-Excel quirks.',
             sub: `${importData.value.stats.warekiConvertedCount} 和暦 dates & ${importData.value.stats.dittoFilledCount} 〃 dittos normalized locally`,
           };
     }
     return lang.value === 'ja'
       ? {
-          headline: 'まかせて！神Excel、入れてみて！',
-          say: 'こんにちは、町役場の「まちばこ」だよ。むずかしい設定はいらないから、まずは下の名簿を押してみてね！',
-          sub: '結合セル・和暦・全角・マイナンバー混入まで、役場のMacの中でぜんぶ見抜きます。',
+          headline: 'こんにちは！まちばこですばこ！',
+          say: 'お困りのExcelファイルをここに入れてください。パソコンが苦手でも、順番に安全にアプリを作れますばこ！',
+          sub: 'まずは下の「避難行動要支援者名簿（神Excel）」でお試しください。',
         }
       : {
           headline: 'Leave it to me! Drop your Kami-Excel!',
@@ -307,9 +320,9 @@ const mascotSpeech = computed(() => {
   if (step.value === 2) {
     return lang.value === 'ja'
       ? {
-          headline: 'あと3つだけ教えてね！',
-          say: questionsData.value?.mascotIntroJa || 'チェックを入れて、好きな画面デザインを選ぶだけで安全な設計書を作るよ！',
-          sub: 'GBrainの自治体法令ルールを自動で組み込んでいます。',
+          headline: 'あと3つだけ教えてくださいばこ！',
+          say: questionsData.value?.mascotIntroJa || 'チェックを入れて見やすい色を選ぶだけで、安全な設計書を作りますばこ。',
+          sub: 'GBrainの自治体ルールを自動で組み込んでいます。',
         }
       : {
           headline: 'Just 3 quick checkboxes!',
@@ -321,39 +334,39 @@ const mascotSpeech = computed(() => {
     if (activeProbeReport.value && !activeProbeReport.value.allPassed) {
       return lang.value === 'ja'
         ? {
-            headline: 'あぶない！穴が見つかったよ！',
-            say: 'このまま公開すると住民の電話番号が見えちゃう！赤いボタンを押してくれたら、設計書を直して再テストするよ！',
-            sub: '実際のHTTP攻撃テストで未認証200と個人情報露出を検出しました。',
+            headline: 'たいへん！電話番号が丸見えですばこ！',
+            say: '公開前の安全テストで未認証閲覧や検索漏れが見つかりました。赤いボタンを押していただければ、ぜんぶ直して再検査しますばこ！',
+            sub: '6項目の実機HTTPテストに合格するまで公開をロックしています。',
           }
         : {
-            headline: 'Whoa — security holes caught!',
-            say: 'Live HTTP probes exposed unauthenticated access and phone numbers! Hit Auto-Harden and I’ll patch & re-probe.',
-            sub: 'Publishing is locked until all 4 real HTTP checks pass GREEN.',
+            headline: 'Alert — phone numbers & side channels exposed!',
+            say: 'Live HTTP probes caught unauthenticated access, PII leakage, search oracle & missing rate limit! Click Auto-Harden to fix & re-probe.',
+            sub: 'Publishing is blocked (HTTP 403) until all 6 live probes pass GREEN.',
           };
     }
     if (activeProbeReport.value?.allPassed && !stampedLive.value) {
       return lang.value === 'ja'
         ? {
-            headline: 'ぜんぶ合格！ハンコを押してね！',
-            say: '4つの攻撃テストがすべてGREENになったよ！稟議書を見て、赤い「承認」ハンコを押したら公開だよ！',
-            sub: '役場の「回覧・稟議」をそのまま安全な公開ゲートにしました。',
+            headline: 'よかった！ぜんぶ安全になりましたばこ！',
+            say: '6つの安全テストがすべて合格です！下の稟議書を確認して、赤い「承認」ハンコを押してくださいばこ！',
+            sub: 'この名簿はPINを知っている職員さんだけが見られますばこ。',
           }
         : {
-            headline: 'All 4 GREEN! Time to stamp 承認!',
-            say: 'Every live HTTP probe passed! Review the 1-page Ringi sheet and stamp 承認 to publish to the Mac Mini.',
+            headline: 'Relieved — all 6 probes GREEN!',
+            say: 'Every live HTTP & side-channel check passed! Review the Ringi sheet and stamp 承認 to publish.',
             sub: 'We didn’t fight Japanese bureaucracy—we made its stamp the deploy gate.',
           };
     }
     return lang.value === 'ja'
       ? {
-          headline: 'できた！スマホで開いてみて！',
-          say: '承認完了！役場Mac Miniで公開されたよ。QRコードを読み取るか、次はDay-2の項目追加も試してみよう！',
-          sub: '職員モードPINは「2026」・公開画面は個人情報を自動マスク中。',
+          headline: 'おつかれさまでした！公開完了ですばこ！',
+          say: '役場のMac Miniで動き始めました！右のQRコードをスマホで読み取ると、現場からすぐ使えますばこ。',
+          sub: '初期職員PINは「2026」（作成画面でのみ案内）・公開画面は個人情報を自動マスク中。',
         }
       : {
-          headline: 'Done! Scan the QR on a phone!',
-          say: 'Stamped 承認 & live on City Hall’s Mac Mini! Open the PWA (Clerk PIN: 2026) or test a Day-2 shadow migration.',
-          sub: 'Every record & audit entry lives safely in local SQLite.',
+          headline: 'All done — published live on City Hall’s box!',
+          say: 'Stamped 承認! Scan the QR on a phone to install the PWA (initial demo Clerk PIN: 2026) or try Day-2 migration.',
+          sub: 'Every record lives in prod.sqlite and every action in immutable audit.sqlite.',
         };
   }
   return { headline: '', say: '', sub: '' };
@@ -1057,7 +1070,7 @@ onMounted(async () => {
                 <ul class="ringi-checklist">
                   <li>✅ {{ lang === 'ja' ? `住民データ ${provisioned.summary.rowCount}件をローカルSQLiteへ移行（外部クラウド送信 0件）` : `${provisioned.summary.rowCount} resident rows stored in local SQLite (0 rows sent to cloud)` }}</li>
                   <li>✅ {{ lang === 'ja' ? 'マイナンバー列：ローカルで自動除外確認済み（番号法準拠）' : 'My Number column: verified 0 stored in SQLite (My Number Act)' }}</li>
-                  <li>✅ {{ lang === 'ja' ? 'ライブHTTPセキュリティ検証：4/4 合格（未認証401・PIIマスク・SQLi防御）' : 'Live HTTP security probes: 4/4 GREEN (401 unauth, PII masked, SQLi blocked)' }}</li>
+                  <li>✅ {{ lang === 'ja' ? 'ライブHTTPセキュリティ検証：6/6 合格（未認証401・PII/PIN非漏洩・検索オラクル遮断・429ロック・独立監査DB）' : 'Live HTTP security probes: 6/6 GREEN (401 unauth, 0 PII/PIN leaks, search oracle blocked, 429 lockout, audit.sqlite)' }}</li>
                   <li>✅ {{ lang === 'ja' ? 'ネットワーク範囲：役場LAN / Tailscaleプライベート網限定（三層分離準拠）' : 'Network boundary: Town Hall LAN / private Tailnet default' }}</li>
                 </ul>
                 <div class="approver-row">
@@ -1070,7 +1083,7 @@ onMounted(async () => {
               </div>
 
               <div class="ringi-right">
-                <RingiStamp :stamped="stampedLive" :approver="approverName" qa-label="4/4合格" />
+                <RingiStamp :stamped="stampedLive" :approver="approverName" qa-label="6/6合格" />
                 <button
                   v-if="!stampedLive"
                   class="btn btn-shuniku stamp-cta"
@@ -1152,7 +1165,7 @@ onMounted(async () => {
                   <div class="manage-stats">
                     <div><strong>{{ lang === 'ja' ? '承認者：' : 'Approved by:' }}</strong> {{ managedDetail.summary.approverName || '—' }}</div>
                     <div><strong>{{ lang === 'ja' ? '最終SQLiteバックアップ：' : 'Last SQLite Snapshot:' }}</strong> {{ managedDetail.summary.lastBackupAt?.slice(0, 19).replace('T', ' ') || '—' }}</div>
-                    <div><strong>{{ lang === 'ja' ? '職員PIN：' : 'Clerk PIN:' }}</strong> <code class="mono">{{ managedDetail.spec.security.clerkPin }}</code></div>
+                    <div><strong>{{ lang === 'ja' ? '職員PIN認証：' : 'Clerk PIN Auth:' }}</strong> <span class="badge badge-green">🔒 SHA-256 ハッシュ保護（API非露出）</span></div>
                     <div class="url-pill mono">{{ managedDetail.appUrl }}</div>
                     <div class="live-btn-row">
                       <a :href="`/a/${managedDetail.summary.slug}`" target="_blank" class="btn btn-primary btn-sm">
@@ -1455,9 +1468,10 @@ onMounted(async () => {
 
         <label class="set-field">
           <span>{{ lang === 'ja' ? 'スマホQRコード用ベースURL（Tailscale Serve HTTPSなど）' : 'Public/Tailnet Base URL for Phone QR Codes' }}</span>
-          <input v-model="settingsPublicUrl" class="day2-input" placeholder="https://home-mini.tail8becc.ts.net" />
+          <input v-model="settingsPublicUrl" class="day2-input" placeholder="https://your-town-box.your-tailnet.ts.net" />
           <small class="muted-small">
-            Tailscale detected: {{ status?.tailscale?.url || status?.tailscale?.dnsName || 'not running' }} · LAN: http://{{ status?.lanIp }}:{{ status?.port }}
+            LAN: http://{{ status?.lanIp }}:{{ status?.port }}
+            <template v-if="status?.tailscale?.installed"> · Tailscale ready</template>
           </small>
         </label>
 
@@ -1471,6 +1485,7 @@ onMounted(async () => {
           <input v-model="settingsKeys.GEMINI_API_KEY" type="password" class="day2-input" placeholder="GEMINI_API_KEY (optional)" />
           <input v-model="settingsKeys.OPENAI_API_KEY" type="password" class="day2-input" placeholder="OPENAI_API_KEY (optional)" />
           <input v-model="settingsKeys.ANTHROPIC_API_KEY" type="password" class="day2-input" placeholder="ANTHROPIC_API_KEY (optional)" />
+          <input v-model="settingsKeys.OPENROUTER_API_KEY" type="password" class="day2-input" placeholder="OPENROUTER_API_KEY (optional)" />
         </div>
 
         <div class="stage-footer">

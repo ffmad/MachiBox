@@ -21,6 +21,8 @@ import {
   listApps,
   getAppSpec,
   getAppSummary,
+  sanitizeSpecForClient,
+  verifyClerkPin,
   provisionApp,
   updateAppSpec,
   approveAndPublishApp,
@@ -40,6 +42,36 @@ let forceReplayMode = false;
 
 // Ephemeral in-memory staging sessions for uploaded/parsed spreadsheets (local only, never sent to cloud)
 const importSessions = new Map();
+
+// Per-client Clerk PIN brute-force rate limiter (locks out with HTTP 429 after 5 failed attempts / 60s)
+const pinAttempts = new Map();
+function checkPinRateLimit(clientKey, spec) {
+  if (!spec?.security?.enablePinRateLimit) return { allowed: true };
+  const now = Date.now();
+  const entry = pinAttempts.get(clientKey);
+  if (!entry || now - entry.windowStart > 60_000) return { allowed: true };
+  if (entry.failures >= 5) {
+    return { allowed: false, retryAfterSec: Math.ceil((60_000 - (now - entry.windowStart)) / 1000) };
+  }
+  return { allowed: true };
+}
+function recordPinFailure(clientKey) {
+  const now = Date.now();
+  const entry = pinAttempts.get(clientKey);
+  if (!entry || now - entry.windowStart > 60_000) {
+    pinAttempts.set(clientKey, { failures: 1, windowStart: now });
+  } else {
+    entry.failures++;
+  }
+}
+function clearPinFailures(clientKey) {
+  pinAttempts.delete(clientKey);
+}
+function isLoopbackProbe(req) {
+  const ip = req.socket?.remoteAddress || '';
+  const local = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+  return local && req.headers['x-machibox-probe'] === '1';
+}
 
 function detectLanIp() {
   const nets = os.networkInterfaces();
@@ -190,10 +222,14 @@ export function createServer(options = {}) {
       const pathname = url.pathname;
       const method = req.method || 'GET';
 
-      // CORS for local Vite dev server
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Clerk-Pin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
+      // Restrict CORS strictly to local Vite dev origins (never wildcard *)
+      const origin = req.headers.origin || '';
+      if (origin === 'http://localhost:5173' || origin === 'http://127.0.0.1:5173') {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Clerk-Pin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
+      }
       if (method === 'OPTIONS') {
         res.writeHead(204);
         res.end();
@@ -355,7 +391,7 @@ export function createServer(options = {}) {
         return sendJson(res, 200, {
           mode: compiled.mode,
           provider: compiled.provider,
-          spec: compiled.spec,
+          spec: sanitizeSpecForClient(compiled.spec),
           summary,
           brainContext: brainRes,
         });
@@ -365,7 +401,7 @@ export function createServer(options = {}) {
       const redteamMatch = pathname.match(/^\/api\/factory\/redteam\/([a-z0-9-]+)$/);
       if (method === 'POST' && redteamMatch) {
         const slug = redteamMatch[1];
-        const report = await runRedTeamProbes(slug, internalBase);
+        const report = await runRedTeamProbes(slug, internalBase, { resetRateLimitFn: clearPinFailures });
         return sendJson(res, 200, report);
       }
 
@@ -373,7 +409,7 @@ export function createServer(options = {}) {
       const hardenMatch = pathname.match(/^\/api\/factory\/harden\/([a-z0-9-]+)$/);
       if (method === 'POST' && hardenMatch) {
         const slug = hardenMatch[1];
-        const beforeReport = await runRedTeamProbes(slug, internalBase);
+        const beforeReport = await runRedTeamProbes(slug, internalBase, { resetRateLimitFn: clearPinFailures });
         const failed = beforeReport.probes.filter((p) => !p.pass);
         const spec = getAppSpec(slug);
         const brainRegs = listBrainDocs().regulations;
@@ -391,7 +427,7 @@ export function createServer(options = {}) {
           `Auto-hardened ${failed.length} failed security probe(s): ${failed.map((f) => f.id).join(', ')}`
         );
 
-        const afterReport = await runRedTeamProbes(slug, internalBase);
+        const afterReport = await runRedTeamProbes(slug, internalBase, { resetRateLimitFn: clearPinFailures });
         return sendJson(res, 200, {
           mode: fix.mode,
           provider: fix.provider,
@@ -400,7 +436,7 @@ export function createServer(options = {}) {
           changes: fix.changes,
           summaryJa: fix.summaryJa,
           summaryEn: fix.summaryEn,
-          spec: fix.patchedSpec,
+          spec: sanitizeSpecForClient(fix.patchedSpec),
         });
       }
 
@@ -409,7 +445,7 @@ export function createServer(options = {}) {
       if (method === 'POST' && approveMatch) {
         const slug = approveMatch[1];
         const body = await readJsonBody(req);
-        const probeReport = await runRedTeamProbes(slug, internalBase);
+        const probeReport = await runRedTeamProbes(slug, internalBase, { resetRateLimitFn: clearPinFailures });
         if (!probeReport.allPassed) {
           return sendJson(res, 400, {
             error: 'Cannot stamp 承認 while security probes are failing! Run Auto-Harden first.',
@@ -444,7 +480,7 @@ export function createServer(options = {}) {
         const slug = appSummaryMatch[1];
         const summary = getAppSummary(slug);
         if (!summary) return sendJson(res, 404, { error: 'App not found' });
-        const spec = getAppSpec(slug);
+        const spec = sanitizeSpecForClient(getAppSpec(slug));
         const baseUrl = getEffectiveAppBaseUrl(req, boundPort);
         const appUrl = `${baseUrl}/a/${slug}`;
         const qrDataUrl = await QRCode.toDataURL(appUrl, { width: 280, margin: 2, color: { dark: '#1B2A4A', light: '#FFFFFF' } });
@@ -493,20 +529,29 @@ export function createServer(options = {}) {
       if (method === 'GET' && exportMatch) {
         const slug = exportMatch[1];
         const summary = getAppSummary(slug);
-        const spec = getAppSpec(slug);
+        const spec = sanitizeSpecForClient(getAppSpec(slug));
         if (!summary || !spec) return sendJson(res, 404, { error: 'App not found' });
-        const auditLog = getAuditLog(slug, 100);
+        const pin = req.headers['x-clerk-pin'] || '';
+        const isClerk = Boolean(pin && verifyClerkPin(slug, pin));
+        const dataRes = queryRecords(slug, {
+          role: isClerk ? 'clerk' : 'public',
+          pin,
+          allowStagingProbe: true,
+        });
+        const auditLog = getAuditLog(slug, 200);
         res.setHeader('Content-Disposition', `attachment; filename="${slug}-sovereign-pack.json"`);
         return sendJson(res, 200, {
           exportedAt: new Date().toISOString(),
-          sovereigntyNote: '100% local SQLite + civic-spec.json — zero vendor lock-in. Copy data/apps/' + slug + '/ to any Mac Mini or USB backup.',
+          exportScope: isClerk ? 'full_clerk_records' : 'public_masked_records',
+          sovereigntyNote: `100% local SQLite + civic-spec.json — zero vendor lock-in. Copy data/apps/${slug}/prod.sqlite & audit.sqlite to encrypted USB or a second municipal box for offsite backups.`,
           summary,
           spec,
+          records: dataRes.records || [],
           auditLog,
         });
       }
 
-      // === Generated App Runtime Data Endpoints (Public Masked vs Clerk PIN!) ===
+      // === Generated App Runtime Data Endpoints (Public Masked vs Clerk PIN — NO ?pin= query param!) ===
       const publicRecordsMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/public\/records$/);
       if (method === 'GET' && publicRecordsMatch) {
         const slug = publicRecordsMatch[1];
@@ -514,6 +559,7 @@ export function createServer(options = {}) {
           role: 'public',
           search: url.searchParams.get('search') || '',
           district: url.searchParams.get('district') || '',
+          allowStagingProbe: isLoopbackProbe(req),
         });
         return sendJson(res, result.status, result);
       }
@@ -521,13 +567,23 @@ export function createServer(options = {}) {
       const clerkRecordsMatch = pathname.match(/^\/api\/apps\/([a-z0-9-]+)\/clerk\/records$/);
       if (method === 'GET' && clerkRecordsMatch) {
         const slug = clerkRecordsMatch[1];
-        const pin = req.headers['x-clerk-pin'] || url.searchParams.get('pin') || '';
+        const spec = getAppSpec(slug);
+        const clientKey = String(req.headers['x-probe-client'] || req.socket?.remoteAddress || 'local');
+        const rl = checkPinRateLimit(clientKey, spec);
+        if (!rl.allowed) {
+          res.setHeader('Retry-After', String(rl.retryAfterSec));
+          return sendJson(res, 429, { error: `Too many failed PIN attempts. Locked out for ${rl.retryAfterSec}s.` });
+        }
+        const pin = req.headers['x-clerk-pin'] || '';
         const result = queryRecords(slug, {
           role: 'clerk',
           pin,
           search: url.searchParams.get('search') || '',
           district: url.searchParams.get('district') || '',
+          allowStagingProbe: isLoopbackProbe(req),
         });
+        if (result.status === 401) recordPinFailure(clientKey);
+        else if (result.status === 200) clearPinFailures(clientKey);
         return sendJson(res, result.status, result);
       }
 
@@ -583,14 +639,22 @@ export function createServer(options = {}) {
         const slug = day2ApplyMatch[1];
         const body = await readJsonBody(req);
         if (!body.plan) return sendJson(res, 400, { error: 'Migration plan is required' });
+        const prevVer = getAppSpec(slug)?.version || 1;
         const applied = applyShadowMigration(slug, {
           plan: body.plan,
           approverName: body.approverName || '佐藤 課長（防災福祉課）',
         });
-        const probeReport = await runRedTeamProbes(slug, internalBase);
+        const probeReport = await runRedTeamProbes(slug, internalBase, { resetRateLimitFn: clearPinFailures });
+        if (!probeReport.allPassed) {
+          rollbackApp(slug, prevVer, 'machibox-safety-guard');
+          return sendJson(res, 400, {
+            error: 'Post-migration security probe failed — automatically rolled back to previous version!',
+            probeReport,
+          });
+        }
         return sendJson(res, 200, {
           summary: applied.summary,
-          spec: getAppSpec(slug),
+          spec: sanitizeSpecForClient(getAppSpec(slug)),
           probeReport,
           auditLog: getAuditLog(slug, 20),
         });
@@ -603,19 +667,35 @@ export function createServer(options = {}) {
         const summary = rollbackApp(slug, body.targetVersion, body.approverName || '佐藤 課長（防災福祉課）');
         return sendJson(res, 200, {
           summary,
-          spec: getAppSpec(slug),
+          spec: sanitizeSpecForClient(getAppSpec(slug)),
           auditLog: getAuditLog(slug, 20),
         });
       }
 
-      // === Static Assets (public/ and dist/ SPA fallback) ===
+      // === Static Assets (public/ and dist/ SPA fallback with Server-Side Dynamic PWA Manifest!) ===
       const rel = pathname.replace(/^\/+/, '');
       if (rel && !rel.includes('..')) {
         if (serveFile(res, path.join(distDir, rel))) return;
         if (serveFile(res, path.join(publicDir, rel))) return;
       }
-      if (fs.existsSync(path.join(distDir, 'index.html'))) {
-        if (serveFile(res, path.join(distDir, 'index.html'))) return;
+      const indexPath = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexPath)) {
+        const appRouteMatch = pathname.match(/^\/a\/([a-z0-9-]+)\/?$/);
+        if (appRouteMatch) {
+          const slug = appRouteMatch[1];
+          const appSpec = getAppSpec(slug);
+          let html = fs.readFileSync(indexPath, 'utf8');
+          if (appSpec) {
+            html = html
+              .replace('href="/manifest.webmanifest"', `href="/api/apps/${slug}/manifest.webmanifest"`)
+              .replace(/<title>[^<]*<\/title>/, `<title>${String(appSpec.titleJa).replace(/[<>]/g, '')} | MachiBox</title>`);
+          }
+          setSecurityHeaders(res, true);
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(html);
+          return;
+        }
+        if (serveFile(res, indexPath)) return;
       }
 
       return sendJson(res, 404, { error: `Route not found: ${method} ${pathname}` });

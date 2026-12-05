@@ -1,4 +1,4 @@
-const CACHE_NAME = 'machibox-pwa-v1';
+const CACHE_NAME = 'machibox-shell-v2';
 const CORE_ASSETS = [
   '/',
   '/manifest.webmanifest',
@@ -23,14 +23,15 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-// Network-first with cache fallback so installed municipal PWAs keep working offline after a quake!
+// Security invariant: NEVER cache /api/* responses in shared Cache Storage
+// (prevents unauthenticated offline access to Clerk PII!). Only cache static shell/assets.
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/')) return;
 
-  // Never cache unauthenticated errors or mutations; cache app shell & GET data snapshots
   event.respondWith(
     fetch(request)
       .then((res) => {
@@ -46,10 +47,7 @@ self.addEventListener('fetch', (event) => {
         if (request.mode === 'navigate') {
           return caches.match('/');
         }
-        return new Response(JSON.stringify({ offline: true, error: 'Offline cache miss' }), {
-          status: 503,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return new Response('Offline shell unavailable', { status: 503 });
       })
   );
 });

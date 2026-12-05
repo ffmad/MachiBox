@@ -10,12 +10,12 @@ This document specifies how **MachiBox** integrates upstream [`garrytan/gbrain`]
 1. **NEVER `npm install gbrain`.** The `gbrain` package on npm is an unrelated project. Official installs come only from GitHub (`garrytan/gbrain`) or its provenance-attested release binaries.
 2. **Source requires Bun 1.4.4+; standalone binary requires ZERO Bun.** `garrytan/gbrain`'s TypeScript source calls Bun-native APIs (`Bun.which`, `Bun.serve`, `Bun.gc`, `Bun.CryptoHasher`, `Bun.TOML`, `with { type: 'file' }` embedded PGLite WASM bundles), so importing its raw `.ts` source directly in Node 24 will not work. Instead, `garrytan/gbrain` publishes SLSA-attested standalone binaries (`gbrain-darwin-arm64` for Apple Silicon Mac Mini, `gbrain-linux-x64` for Linux glibc) bundling Bun + PGLite + `pgvector` + `pg_trgm` + CLI + MCP server into one executable.
 
-### Local layout in `/Users/quentin/Development/compile15`
+### Local layout in `.`
 - `gbrain-engine/bin/gbrain` — standalone provenance-verified `gbrain 0.60.800.0` (`darwin-arm64`, ~274 MB, gitignored via `gbrain-engine/.gitignore`).
 - `gbrain-engine/install.sh` — idempotent installer (`bash gbrain-engine/install.sh`) that fetches and SHA-256/SLSA-verifies the official `#stable` binary into `gbrain-engine/bin/gbrain`.
 - `gbrain-engine/client.mjs` — zero-dependency Node 24 ESM wrapper (`createGBrainClient()`) for MachiBox's `scripts/index-gbrain.mjs` and `server/`.
 - `gbrain-engine/smoke-test.mjs` — isolated end-to-end verification script (`node gbrain-engine/smoke-test.mjs`).
-- `gbrain-data/.gbrain/brain.pglite` — project-local PGLite database (isolated via `GBRAIN_HOME=/Users/quentin/Development/compile15/gbrain-data`, already gitignored by root `.gitignore`, never touches `~/.gbrain`).
+- `gbrain-data/.gbrain/brain.pglite` — project-local PGLite database (isolated via `GBRAIN_HOME=./gbrain-data`, already gitignored by root `.gitignore`, never touches `~/.gbrain`).
 - `brain/` — plain Markdown source of truth (git-versioned, human-readable, rebuildable into PGLite at any time).
 
 ---
@@ -94,12 +94,12 @@ Separate **Compiled Truth** (above the line, rewritten on updates) from **Timeli
 
 ## 3. Exact CLI Commands (Project-Scoped PGLite)
 
-Always prefix commands with `env -u DATABASE_URL -u GBRAIN_DATABASE_URL GBRAIN_HOME=/Users/quentin/Development/compile15/gbrain-data` so local PGLite is isolated and cannot be hijacked by an unrelated Postgres env var.
+Always prefix commands with `env -u DATABASE_URL -u GBRAIN_DATABASE_URL GBRAIN_HOME=./gbrain-data` so local PGLite is isolated and cannot be hijacked by an unrelated Postgres env var.
 
 ### One-time init (keyless offline PGLite)
 ```bash
-GB=/Users/quentin/Development/compile15/gbrain-engine/bin/gbrain
-GH=/Users/quentin/Development/compile15/gbrain-data
+GB=./gbrain-engine/bin/gbrain
+GH=./gbrain-data
 
 env -u DATABASE_URL -u GBRAIN_DATABASE_URL GBRAIN_HOME="$GH" \
   "$GB" init --pglite --no-embedding --search-mode conservative --non-interactive --json
@@ -110,11 +110,11 @@ env -u DATABASE_URL -u GBRAIN_DATABASE_URL GBRAIN_HOME="$GH" "$GB" config set ma
 env -u DATABASE_URL -u GBRAIN_DATABASE_URL GBRAIN_HOME="$GH" "$GB" config set link_resolution.global_basename true
 ```
 
-### Index `/Users/quentin/Development/compile15/brain/` into local PGLite
+### Index `./brain/` into local PGLite
 ```bash
 # Incremental content-hash import (extracts chunks, typed links, frontmatter edges & timelines)
 env -u DATABASE_URL -u GBRAIN_DATABASE_URL GBRAIN_HOME="$GH" \
-  "$GB" import /Users/quentin/Development/compile15/brain --no-embed --allow-noncanonical-root --json
+  "$GB" import ./brain --no-embed --allow-noncanonical-root --json
 ```
 
 ### Query, search, and walk the knowledge graph (JSON on stdout, notices on stderr)
@@ -160,7 +160,7 @@ import { createGBrainClient } from '../gbrain-engine/client.mjs';
 
 const client = createGBrainClient(); // defaults: bin/gbrain, gbrain-data/, brain/
 await client.ensureInitialized();
-const receipt = await client.importDir(); // imports /Users/quentin/Development/compile15/brain
+const receipt = await client.importDir(); // imports ./brain
 const stats = await client.getStats();
 console.log(JSON.stringify({ receipt, stats }, null, 2));
 await client.close();
@@ -211,7 +211,7 @@ await brain.close();
 
 Run at any time on this Mac:
 ```bash
-node /Users/quentin/Development/compile15/gbrain-engine/smoke-test.mjs
+node ./gbrain-engine/smoke-test.mjs
 ```
 Observed output (Node `v24.22.1`, `gbrain 0.60.800.0`, Apple Silicon `arm64`, keyless PGLite):
 - `init PGLite keyless`: 4867 ms

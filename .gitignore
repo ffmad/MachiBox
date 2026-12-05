@@ -10,3 +10,5 @@ runtime/
 *.sqlite-wal
 .DS_Store
 gbrain-data/
+
+brain/apps/

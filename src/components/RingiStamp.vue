@@ -7,13 +7,20 @@ import { computed } from 'vue';
  *   2. 検証 (Security QA): 4/4 GREEN probes (pre-stamped matcha green)
  *   3. 決裁 (Manager): Empty until the 50+ clerk slams the vermilion 承認 Hanko!
  */
+const nowDateStr = (() => {
+  const d = new Date();
+  return `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`;
+})();
+
 const props = defineProps({
   stamped: { type: Boolean, default: false },
-  dateText: { type: String, default: '2026.12.05' },
+  dateText: { type: String, default: '' },
   approver: { type: String, default: '佐藤 課長' },
-  qaLabel: { type: String, default: '4/4合格' },
+  qaLabel: { type: String, default: '6/6合格' },
   compact: { type: Boolean, default: false },
 });
+
+const displayDate = computed(() => props.dateText || nowDateStr);
 
 const shortApprover = computed(() =>
   String(props.approver || '課長')
@@ -54,7 +61,7 @@ const shortApprover = computed(() =>
         <Transition name="stamp-drop">
           <div v-if="stamped" class="hanko-seal" aria-label="承認 Approved">
             <span class="seal-top">承認</span>
-            <span class="seal-date">{{ dateText }}</span>
+            <span class="seal-date">{{ displayDate }}</span>
             <span class="seal-name">{{ shortApprover }}</span>
           </div>
           <div v-else class="hanko-empty">未押印</div>
@@ -67,7 +74,7 @@ const shortApprover = computed(() =>
 <style scoped>
 .ringi-seal-grid {
   display: inline-grid;
-  grid-template-columns: repeat(3, 88px);
+  grid-template-columns: repeat(3, 94px);
   border: 2px solid #7d7263;
   border-radius: 8px;
   background: #fffdf9;
@@ -76,7 +83,7 @@ const shortApprover = computed(() =>
 }
 
 .ringi-seal-grid.compact {
-  grid-template-columns: repeat(3, 82px);
+  grid-template-columns: repeat(3, 90px);
 }
 
 .seal-col {
