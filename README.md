@@ -1,9 +1,28 @@
 # MachiBox (まちボックス)
 
-**A Calm Software Studio in a Box for Japanese Town Halls — Demo Sandbox pre-configured for `ニセコ町` (Niseko Town, Hokkaido · JIS `01395-1`, Pop. 5,061) with 1-click presets for Obuse & Kamiyama.**  
-Start from a plain sentence (*"I need something to water my city's plants"*), one of 6 GBrain-backed town proposals, or a messy *Kami-Excel* (`神Excel`) spreadsheet — and watch **Machibako** work alongside you to build a security-verified, spec-driven **Vue 3 PWA + local SQLite** running locally on a **town hall computer (Mac, Windows, or Linux)** inside City Hall, complete with **garrytan/gbrain (PGLite + pgvector)**, **6 live HTTP & disk security probes**, a Japanese **Ringi (`稟議書`) Hanko `承認`** deploy gate, **UTF-8 BOM Excel CSV export**, **inline field record editing**, and **shadow SQLite Day-2 updates with 1-click non-destructive undo**.
+**Live Demo:** **[https://machibox.jp](https://machibox.jp)** *(click **`English`** → **`Connect to Niseko`** to enter Niseko Town Hall Studio at [`/studio`](https://machibox.jp/studio) signed in as Division Manager `Kenichi Sato`)*
 
-> **Synthetic Data Notice:** All bundled sample spreadsheets (`sample-data/hinan-yoshien-meibo-kami-excel.xlsx`, `sample-data/road-repair-kami-excel.xlsx`) contain **100% synthetic resident records, phone numbers, addresses, and check-digit-valid synthetic My Numbers** for demonstration and testing only. Zero real citizen data is included.
+**A Sovereign Local Software Factory in a Box for Japanese Town Halls — Demo Sandbox pre-configured for `ニセコ町` (Niseko Town, Hokkaido · JIS `01395-1`, Pop. 5,061) with 1-click presets for Obuse & Kamiyama.**
+
+Start from a plain sentence (*"I want a bear radar app for school routes"*), one of 6 GBrain-backed town proposals, or a messy *Kami-Excel* (`神Excel`) spreadsheet. **Machibako** walks town clerks through a **5-step conversational flow**:
+1. **Describe / Attach** (plain Japanese or messy Kami-Excel) →
+2. **3 Discovery Questions** + local starter schema →
+3. **3 Parallel AI Logos** (`OpenAI gpt-image-2.6-flare` + `Gemini 3.1/2.5 Image`) **& 3 Distinct UI Architecture Proposals** →
+4. **Live Bespoke Frontend Compilation** (`Gemini 3.5 Flash` / `OpenAI gpt-5.4-mini` writes a standalone `data/apps/<slug>/ui.html` syntax-checked by Node `vm.Script` and wired to a server-injected hardened `window.MachiBox` SDK) + **6 live HTTP & disk security probes** + Japanese **Ringi (`稟議書`) Hanko `承認`** deploy gate →
+5. **Ready on Phone & Desktop** with QR code, offline sync, UTF-8 BOM Excel CSV, Manager pause/resume & verified deletion, and `VACUUM INTO` Day-2 shadow migrations with 1-click non-destructive rollback.
+
+### Live Bespoke AI-Generated Apps Running on `https://machibox.jp`
+Every app has a **completely different AI-generated standalone frontend** backed by the same server-enforced SQLite, PII masking, auth, and `audit.sqlite` harness:
+
+| Live App | Architecture & Visual Design | AI Frontend Generator | Direct URL |
+|---|---|---|---|
+| **Niseko Bear Watch Radar** (`くま見守りレーダー`) | Dark tactical Niseko SVG radar map, 6 quartier polygons, pulsing 48h pins, school-route alerts, public PII masking | OpenAI `gpt-5.4-mini` (824 lines) + `gpt-image-2.6` logo | [machibox.jp/a/niseko-bear-radar](https://machibox.jp/a/niseko-bear-radar) |
+| **Park Watering Tracker** (`公園水やりアプリ`) | Sunlit botanical dashboard with circular SVG moisture rings per park & 1-tap watering refill | Gemini `3.5-flash` (1,306 lines) | [machibox.jp/a/park-watering-app](https://machibox.jp/a/park-watering-app) |
+| **Evacuation-Assistance Roster** (`避難行動要支援者名簿`) | 2-pane navy/crimson Disaster HQ console, `65+ / 75+ / 85+` senior cohort switcher, quartier triage bars | OpenAI `gpt-5.4-mini` (257 lines) | [machibox.jp/a/hinan-meibo](https://machibox.jp/a/hinan-meibo) |
+| **Town Hall & Vehicle Booking** (`町民センター・公用車予約`) | Architectural indigo/teal time-slot schedule lanes (morning/afternoon/evening) & 1-tap toggle | OpenAI `gpt-5.4-mini` (608 lines) | [machibox.jp/a/niseko-facilities](https://machibox.jp/a/niseko-facilities) |
+| **Road, Snow & Streetlight Ledger** (`道路・除雪・街灯台帳`) | Charcoal & safety-amber 3-column photo-first Kanban work-order board with Niseko field photos | Gemini `3.5-flash` (1,108 lines) | [machibox.jp/a/road-repair](https://machibox.jp/a/road-repair) |
+
+> **Synthetic Data Notice:** All bundled sample spreadsheets (`sample-data/hinan-yoshien-meibo-kami-excel.xlsx`, `sample-data/road-repair-kami-excel.xlsx`) and Niseko sandbox records contain **100% synthetic resident records, phone numbers, addresses, and check-digit-valid synthetic My Numbers** for demonstration and testing only. Zero real citizen data is included.
 
 ---
 
@@ -14,13 +33,14 @@ Start from a plain sentence (*"I need something to water my city's plants"*), on
 ```bash
 npm install
 npm run build
-npm run verify      # Runs all 11 hardened E2E verification gates (~4s)
-npm run start       # Seeds Niseko Town Demo Sandbox (3 live SQLite apps + town.sqlite) & launches http://localhost:3150
+(cd landing && npm install && npm run build)
+npm run verify      # Runs all 12 hardened E2E verification gates (~4s)
+npm run start       # Launches Landing at http://localhost:3150/ and Niseko Studio at /studio
 ```
 
-Open **`http://localhost:3150`** in your browser:
-* **`はじめる` (Let's Start):** Type any plain-language town request (*"I need something to water my city's plants"*), pick one of 6 GBrain-backed town proposals, or attach an optional Excel/CSV, then customize its **App Logo & Design Pass** before running the 6-point safety check and Ringi `承認` approval.
-* **`あなたのアプリ` (Your Apps):** Explore **Niseko Town (`ニセコ町` Demo Sandbox)**, pre-seeded with 3 live local SQLite apps (`hinan-meibo`, `road-repair` with real field photos & 1-tap Google Maps links, `niseko-facilities`), sticky live phone preview, QR codes + 1-click URL copy, **UTF-8 BOM `Excel用CSV`** & JSON sovereign backups, per-app logo/accent customization, and plain-language Day-2 updates.
+Open **`http://localhost:3150`** (Landing Portal → Connect to Niseko) or **`http://localhost:3150/studio`** directly:
+* **`はじめる` (Let's Start):** 5-step conversational app builder — plain-language prompt or Kami-Excel → 3 questions → **3 parallel AI logos + 3 distinct UI architectures** → live AI frontend compilation (`ui.html`) + 6-point security audit + Ringi `承認` hanko deploy.
+* **`あなたのアプリ` (Your Apps):** Manage all isolated local SQLite apps (`✨ Bespoke AI`, `6/6 Safe`, `Live` / `Paused`), on-demand AI UI architecture regenerator, fleet-wide 1-click security audit, sticky live phone preview, QR codes + URL copy, **UTF-8 BOM `Excel用CSV`** & JSON sovereign backups, Manager-verified safe deletion, and plain-language Day-2 shadow migrations.
 * **`町の情報` (Town & Staff):** Real municipality profile (`全国地方公共団体コード 01395-1`, Town Hall photos, offline OpenStreetMap area map + Google Maps link, live local computer & SQLite telemetry, 1-click presets for `ニセコ町` / `小布施町` / `神山町`, 4 divisions, and 6 staff accounts protected behind sign-in).
 * **`技術仕様` / `自治体ナレッジ（GBrain）`:** Tucked discreetly in the footer & gear icon so judges can inspect `civic-spec.json`, redacted live probe commands, and the 18-page PGLite GBrain graph without cluttering the clerk UI.
 
@@ -62,7 +82,9 @@ All accounts use distinct per-staff SHA-256 PINs stored locally in `data/town.sq
 |---|---|---|
 | **Kami-Excel (`神Excel`) Local Parser** | **100% Real** | `server/kami-excel.mjs` (using patched SheetJS `xlsx@0.20.3`, 0 `npm audit` vulns) — strips merged title banners, converts `和暦` (`昭和/平成/令和`) → ISO dates, normalizes full-width → half-width (preserving katakana `ー`), fills `〃` ditto marks |
 | **Local PII & My Number (`マイナンバー`) Refusal** | **100% Real** | Validates official 12-digit Modulo-11 check digit (`平成26年総務省令第85号`), including embedded free-text (`備考`) detection. Refuses My Number columns & redacts previews before anything touches disk (`prod.sqlite` or `meta.json`). **0 raw resident rows sent to cloud LLMs.** |
-| **Spec-Driven Hardened Runtime** | **100% Real** | Validated `civic-spec.json` (`server/spec-validator.mjs`) rendered by a fixed hardened Vue 3 PWA (`/a/:slug` with server-side dynamic PWA manifest injection) + dedicated `prod.sqlite`. Clerk & Manager PINs are never returned in public APIs, rate-limited globally (HTTP 429 after 5 failed attempts on all Clerk & Manager endpoints; cannot be disabled by AI specs), and Service Worker never caches `/api/*`. |
+| **Bespoke AI Standalone UI + Hardened SDK** | **100% Real** | `server/ui-generator.mjs` generates a bespoke standalone HTML/CSS/SVG/JS frontend (`data/apps/<slug>/ui.html`) via Gemini `3.5-flash` / OpenAI `gpt-5.4-mini` across 6 architectures (`interactive-map`, `botanical-rings`, `split-command`, `schedule-grid`, `photo-dispatch`, `alert-timeline`), validates every `<script>` block with Node `vm.Script` + zero-egress CSP, and injects the server-owned `window.MachiBox` SDK so PII masking, auth, SQLite, and `audit.sqlite` stay strictly server-enforced (with classic Vue fallback for offline/replay). |
+| **3 Parallel Multi-Provider AI Logos** | **100% Real** | `POST /api/factory/proposals` invokes OpenAI `gpt-image-2.6-flare`, Gemini `3.1-flash-lite-image`, and Gemini `2.5-flash-image` in parallel (only anonymized app title/theme sent—0 resident rows) alongside 3 distinct UI architecture proposals. |
+| **Spec-Driven Hardened Runtime & Governance** | **100% Real** | Validated `civic-spec.json` (`server/spec-validator.mjs`), server-side dynamic PWA manifest injection (`/a/:slug`), dedicated `prod.sqlite`, Manager pause/resume (`HTTP 423`), exact-slug verified safe deletion (archives to `data/trash/` + `APP_DELETED` audit entry), global PIN rate limiting (`HTTP 429` after 5 failures), and fleet-wide 1-click audit (`POST /api/apps/audit-all`). |
 | **6 Real Security Probes & Auto-Harden** | **100% Real** | `server/redteam.mjs`: (1) `AUTH_BYPASS` (401), (2) `PII_LEAK` (dynamic diff against ALL real DB PII values + `clerkPin` absence), (3) `SEARCH_ORACLE` (public `?search=` restricted to public columns only), (4) `MY_NUMBER_ZERO` (direct `prod.sqlite` + `meta.json` scan), (5) `PIN_BRUTE_FORCE` (HTTP `429` lockout after 5 wrong PINs), (6) `AUDIT_AND_CSP` (real `audit.sqlite` append + CSP `'self'`). |
 | **Ringi / Kairan (`稟議書`) Deploy Gate** | **100% Real** | Staging apps refuse normal traffic (`HTTP 403`) until `POST /api/factory/approve/:slug` verifies the separate **Manager PIN (`X-Manager-Pin`)** + `6/6` probes GREEN, writes `ringi.json` + snapshot, stamps animated `承認` in the 3-slot Kairan grid, and flips `status: live`. |
 | **Day-2 Shadow Migration, Conflict-Safe Offline Sync & Rollback** | **100% Real** | Clones `prod.sqlite` via `VACUUM INTO shadow.sqlite`, verifies `0 rows lost` **and** PII masking of newly added columns, requires Manager PIN to apply, blocks stale offline replays from downgrading `避難完了`/`要緊急支援`, and performs **non-destructive 1-click Rollback** (reverts schema while keeping 100% of field rescue updates + separate append-only `audit.sqlite`). |

@@ -44,6 +44,7 @@ function toggleLang() {
   lang.value = lang.value === 'ja' ? 'en' : 'ja';
   try {
     localStorage.setItem(LANG_KEY, lang.value);
+    localStorage.setItem('machibox_lang', lang.value);
   } catch {
     // ignore storage restriction
   }
@@ -67,6 +68,7 @@ function quickVerifyDemo() {
 
 async function connectToNisekoStudio() {
   try {
+    localStorage.setItem('machibox_lang', lang.value);
     await fetch('/api/auth/login', {
       method: 'POST',
       credentials: 'same-origin',
@@ -74,7 +76,7 @@ async function connectToNisekoStudio() {
       body: JSON.stringify({ email: 'sato@niseko.machibox.jp', pin: '8888' }),
     });
   } catch {}
-  window.location.href = '/studio';
+  window.location.href = `/studio?lang=${lang.value}`;
 }
 
 function jumpToInstall() {

@@ -4,7 +4,22 @@ import MachibakoSays from '../components/MachibakoSays.vue';
 import FloatingMachibako from '../components/FloatingMachibako.vue';
 import RingiStamp from '../components/RingiStamp.vue';
 
-const lang = ref('ja');
+const initialLang = (() => {
+  try {
+    const q = new URLSearchParams(window.location.search).get('lang');
+    if (q === 'en' || q === 'ja') return q;
+    const saved = localStorage.getItem('machibox_lang') || localStorage.getItem('machibox_landing_lang');
+    if (saved === 'en' || saved === 'ja') return saved;
+  } catch {}
+  return 'ja';
+})();
+const lang = ref(initialLang);
+watch(lang, (v) => {
+  try {
+    localStorage.setItem('machibox_lang', v);
+    localStorage.setItem('machibox_landing_lang', v);
+  } catch {}
+});
 const activeTab = ref('start'); // 'start' | 'apps' | 'town'
 
 // Discreet Settings & Technical Details modal
@@ -2422,10 +2437,10 @@ onMounted(async () => {
                     <h2 class="app-row-title">{{ lang === 'ja' ? app.titleJa : app.titleEn }}</h2>
                     <div class="app-row-badges">
                       <span v-if="app.customUi?.enabled" class="bespoke-mini-pill">
-                        ✨ AI専用UI
+                        {{ lang === 'ja' ? '✨ AI専用UI' : '✨ Bespoke AI' }}
                       </span>
                       <span v-if="app.lastAudit?.allPassed" class="audit-mini-pill tabular">
-                        {{ app.lastAudit.passedCount }}/{{ app.lastAudit.totalCount }} 安全
+                        {{ app.lastAudit.passedCount }}/{{ app.lastAudit.totalCount }} {{ lang === 'ja' ? '安全' : 'Safe' }}
                       </span>
                       <span class="status-indicator" :class="app.status === 'live' ? 'live' : app.status === 'paused' ? 'paused' : 'draft'">
                         <i class="dot" aria-hidden="true"></i>

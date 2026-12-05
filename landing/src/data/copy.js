@@ -48,7 +48,7 @@ export const copy = {
           icon: '/app-icons/watering.png',
           tipIndex: 0,
           appName: '公園の水やり管理',
-          townTag: '桜川町（見本）・建設課',
+          townTag: 'ニセコ町（デモ）・建設課',
           statusPill: '庁内保存',
           weather: '晴れ 27°C · 乾燥注意',
           needLabel: '要給水',
@@ -57,11 +57,11 @@ export const copy = {
           wateredBtn: 'たった今 完了',
           lastPrefix: '最終給水：',
           parks: [
-            { id: 'p1', name: '桜川中央公園', zone: '花壇4区画 · 佐藤', last: '26時間前', moisture: 28, urgent: true, cx: 88, cy: 36 },
+            { id: 'p1', name: 'ニセコ中央公園', zone: '花壇4区画 · 佐藤', last: '26時間前', moisture: 28, urgent: true, cx: 88, cy: 36 },
             { id: 'p2', name: '駅前ロータリー', zone: 'プランター12基 · 高橋', last: '今朝 08:20', moisture: 86, urgent: false, cx: 162, cy: 48 },
             { id: 'p3', name: '川沿い桜並木', zone: '南遊歩道 · 田中', last: '2日前', moisture: 18, urgent: true, cx: 214, cy: 26 },
           ],
-          noticeTitle: '桜川町 · 建設課',
+          noticeTitle: 'ニセコ町 · 建設課',
           noticeSub: '課長の「承認」完了 · QR配布中',
           noticeStamp: '承認',
           noticeIcon: '/app-icons/watering.png',
@@ -72,7 +72,7 @@ export const copy = {
           icon: '/app-icons/evacuation.png',
           tipIndex: 1,
           appName: '避難支援ダッシュボード',
-          townTag: '桜川町（見本）・総務課',
+          townTag: 'ニセコ町（デモ）・総務防災課',
           statusPill: '圏外OK',
           kpis: [
             { label: '要支援者', value: '142名' },
@@ -114,7 +114,7 @@ export const copy = {
           tag: '専用スマホアプリ',
           title: 'QRコードで職員スマホへ',
           body: '公園ごとの給水履歴や地区別ダッシュボードまで、自動で整います。',
-          cardTitle: '桜川中央公園 · 要給水',
+          cardTitle: 'ニセコ中央公園 · 要給水',
           cardMeta: '最終給水 26時間前 · 土壌 28%',
           offlineBadge: '圏外OK',
         },
@@ -155,7 +155,7 @@ export const copy = {
           dept: '建設課 · 公園係',
           badge: '晴れ 27°C · 要給水 2公園',
           rows: [
-            { title: '桜川中央公園', sub: '最終給水：26時間前 · 花壇4区画', pct: 28, tone: 'warn', pill: '要給水' },
+            { title: 'ニセコ中央公園', sub: '最終給水：26時間前 · 花壇4区画', pct: 28, tone: 'warn', pill: '要給水' },
             { title: '駅前ロータリー花壇', sub: '最終給水：今朝 08:20 · 12基', pct: 86, tone: 'ok', pill: '良好' },
           ],
         },
@@ -262,10 +262,10 @@ export const copy = {
       towns: [
         {
           id: 'sakuragawa',
-          name: '桜川町',
+          name: 'ニセコ町',
           badge: '見本',
           dept: '総務課・福祉課・建設課',
-          folder: '庁舎のPC › 桜川町フォルダ（外部送信なし）',
+          folder: '庁舎のPC › ニセコ町フォルダ（外部送信なし）',
           useSakuraImg: true,
           color: '#1F6448',
         },
@@ -421,7 +421,7 @@ export const copy = {
 
     footer: {
       promise: '住民データは100%庁舎のパソコンに。',
-      disclaimer: '※ 桜川町などの見本データは100%架空であり、実在する自治体・個人情報は含まれません。',
+      disclaimer: '※ ニセコ町デモ環境に含まれる住民・職員データは100%架空であり、実在する個人情報は含まれません。',
       copyright: '© 2026 MachiBox',
     },
   },
@@ -475,7 +475,7 @@ export const copy = {
           icon: '/app-icons/watering.png',
           tipIndex: 0,
           appName: 'Park Watering Map',
-          townTag: 'Sakuragawa (Sample) · Parks',
+          townTag: 'Niseko Town (Demo) · Parks',
           statusPill: 'On PC',
           weather: 'Sunny 27°C · Dry Alert',
           needLabel: 'Need water:',
@@ -488,7 +488,7 @@ export const copy = {
             { id: 'p2', name: 'Station Plaza', zone: '12 planters · Takahashi', last: 'Today 08:20', moisture: 86, urgent: false, cx: 162, cy: 48 },
             { id: 'p3', name: 'Riverside Row', zone: 'South path · Tanaka', last: '2 days ago', moisture: 18, urgent: true, cx: 214, cy: 26 },
           ],
-          noticeTitle: 'Sakuragawa Parks',
+          noticeTitle: 'Niseko Parks',
           noticeSub: 'Approved · Ready via QR',
           noticeStamp: 'APPROVED',
           noticeIcon: '/app-icons/watering.png',
@@ -499,7 +499,7 @@ export const copy = {
           icon: '/app-icons/evacuation.png',
           tipIndex: 1,
           appName: 'Evacuation Dashboard',
-          townTag: 'Sakuragawa (Sample) · Welfare',
+          townTag: 'Niseko Town (Demo) · Welfare',
           statusPill: 'Offline OK',
           kpis: [
             { label: 'Priority', value: '142' },
@@ -689,10 +689,10 @@ export const copy = {
       towns: [
         {
           id: 'sakuragawa',
-          name: 'Sakuragawa Town',
+          name: 'Niseko Town',
           badge: 'Sample',
           dept: 'General · Welfare · Works',
-          folder: 'Town PC › Sakuragawa Folder (stays local)',
+          folder: 'Town PC › Niseko Folder (stays local)',
           useSakuraImg: true,
           color: '#1F6448',
         },
@@ -848,7 +848,7 @@ export const copy = {
 
     footer: {
       promise: '100% of citizen data stays on the town’s own computer.',
-      disclaimer: 'Sample Notice: Sakuragawa Town demo data is 100% fictional.',
+      disclaimer: 'Sample Notice: All Niseko Town sandbox resident and staff records are 100% synthetic.',
       copyright: '© 2026 MachiBox',
     },
   },

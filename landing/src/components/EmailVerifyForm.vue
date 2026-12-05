@@ -77,7 +77,8 @@ async function confirmCode() {
     connecting.value = false;
   }
   emit('verified', targetEmail);
-  window.location.href = '/studio';
+  try { localStorage.setItem('machibox_lang', props.lang); } catch {}
+  window.location.href = `/studio?lang=${props.lang}`;
 }
 
 function autoFillCode() {
@@ -96,7 +97,7 @@ function autoFillCode() {
           <p class="done-email">{{ verifiedEmail }}</p>
         </div>
       </div>
-      <a href="/studio" class="done-cta">
+      <a :href="`/studio?lang=${lang}`" class="done-cta">
         <span>{{ lang === 'ja' ? 'ニセコ町役場を開く' : 'Open Niseko Town Hall' }}</span>
         <CivicIcon name="arrow-right" :size="16" />
       </a>

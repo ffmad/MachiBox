@@ -40,7 +40,7 @@ const primaryBtnLabel = computed(() => {
 });
 
 const guideLeadText = computed(() =>
-  props.copy.modalLead.replace('{email}', props.verifiedEmail || 'tanaka@town.sakuragawa.lg.jp')
+  props.copy.modalLead.replace('{email}', props.verifiedEmail || 'sato@niseko.machibox.jp')
 );
 
 function handlePrimaryDownload() {
