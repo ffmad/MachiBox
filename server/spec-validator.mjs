@@ -82,6 +82,10 @@ export function maskValueByPolicy(value, field) {
   if (vis === 'public') return str;
   if (vis === 'clerk_only') return '🔒 職員専用';
   if (vis === 'district_only') {
+    if (field.pii === 'postal') {
+      const digits = str.replace(/[^\d]/g, '');
+      return digits.length >= 3 ? `${digits.slice(0, 3)}-****` : '***-****';
+    }
     // Keep up to town/district level, mask house numbers
     const m = str.match(/^([^0-9０-９\-]+?町[^0-9０-９\-]{0,6}|[^0-9０-９\-]{2,10})/);
     return m ? `${m[1]}***` : '地区のみ表示';

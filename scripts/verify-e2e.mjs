@@ -193,7 +193,8 @@ try {
   assert.equal(propRes.status, 200);
   assert.equal(propRes.data.town.nameJa, '桜川町');
   assert.equal(propRes.data.featured.length, 6);
-  assert.ok(propRes.data.allPlaybooks.length >= 12, 'Expected 12 real GBrain playbooks');
+  assert.ok(propRes.data.featured.every((p) => p.brainMatched === true), 'All 6 featured proposals must resolve to real GBrain playbooks');
+  assert.ok(propRes.data.allPlaybooks.length >= 13, 'Expected 13 real GBrain playbooks');
 
   const ideaRes = await post('/api/factory/ideate', {
     problemText: "I need something to water my city's plants",
