@@ -68,6 +68,26 @@ const day2Request = ref('車椅子介助（needs wheelchair）列を追加して
 const day2PlanResult = ref(null);
 const day2Stamped = ref(false);
 const day2Message = ref('');
+const phoneFrameKey = ref(0);
+const showPhonePreview = ref(true);
+
+function printRingi() {
+  window.print();
+}
+
+async function launchFromBrainPlaybook(uc) {
+  activeTab.value = 'create';
+  step.value = 1;
+  customWhisper.value = null;
+  if (/evacuation|避難/i.test(uc.slug + uc.title)) {
+    await loadSampleExcel('evacuation');
+  } else if (/road|道路/i.test(uc.slug + uc.title)) {
+    await loadSampleExcel('roads');
+  } else {
+    await loadSampleExcel('evacuation');
+    problemText.value = `${uc.title} — ${uc.excerpt}`;
+  }
+}
 
 // GBrain tab
 const brainList = ref({ status: null, useCases: [], regulations: [], appLogs: [] });
@@ -643,8 +663,9 @@ async function applyDay2Migration() {
       lang.value === 'ja'
         ? `承認完了！v${data.summary.version} を本番反映しました（セキュリティ4/4 GREEN）。スマホPWAも即時更新されます！`
         : `Stamped 承認! v${data.summary.version} is live (4/4 probes GREEN). Open the PWA to see the new column!`;
-    // Immediately sync the selector pill version + full status
+    // Immediately sync the selector pill version + full status + live phone preview!
     apps.value = apps.value.map((a) => (a.slug === selectedAppSlug.value ? data.summary : a));
+    phoneFrameKey.value++;
     await loadManagedApp(selectedAppSlug.value);
     await refreshStatus();
   } catch (err) {
@@ -672,6 +693,7 @@ async function triggerRollback(targetVersion) {
       lang.value === 'ja'
         ? `ロールバック完了：v${data.summary.version} のSQLiteデータと設計書へ安全に復元しました。`
         : `Rolled back atomically to v${data.summary.version} (SQLite DB + spec restored).`;
+    phoneFrameKey.value++;
     await loadManagedApp(selectedAppSlug.value);
     await refreshStatus();
   } catch (err) {
@@ -728,7 +750,7 @@ onMounted(async () => {
             {{ lang === 'ja' ? 'ローカルSQLite稼働中' : '100% Local SQLite' }}
           </span>
           <span class="pill-mode" :class="status?.llm?.mode === 'live' ? 'live' : 'replay'">
-            {{ status?.llm?.mode === 'live' ? `LLM: ${status.llm.activeProviders[0]}` : 'Replay Mode' }}
+            {{ status?.llm?.mode === 'live' ? `LLM: ${status.llm.lastUsedProvider || status.llm.activeProviders[0]}` : 'Replay Mode' }}
           </span>
           <button class="hdr-btn" @click="lang = lang === 'ja' ? 'en' : 'ja'">
             {{ lang === 'ja' ? 'EN' : '日本語' }}
@@ -1025,24 +1047,30 @@ onMounted(async () => {
             <!-- 1-PAGE RINGI / KAIRAN APPROVAL SHEET (稟議書) -->
             <div v-if="activeProbeReport?.allPassed" class="ringi-sheet">
               <div class="ringi-left">
-                <div class="ringi-kicker">回覧・稟議書 / KAIRAN APPROVAL GATE</div>
+                <div class="ringi-kicker-row">
+                  <span class="ringi-kicker">回覧・稟議書 / KAIRAN APPROVAL GATE</span>
+                  <span class="mono ringi-docno">さくら防福第2026-001号 · 令和8年12月5日 · 課長専決</span>
+                </div>
                 <h3 class="ringi-title">
                   {{ lang === 'ja' ? `公開承認：${provisioned.spec.titleJa}（v1）` : `Deploy Approval: ${provisioned.spec.titleEn} (v1)` }}
                 </h3>
                 <ul class="ringi-checklist">
                   <li>✅ {{ lang === 'ja' ? `住民データ ${provisioned.summary.rowCount}件をローカルSQLiteへ移行（外部クラウド送信 0件）` : `${provisioned.summary.rowCount} resident rows stored in local SQLite (0 rows sent to cloud)` }}</li>
-                  <li>✅ {{ lang === 'ja' ? 'マイナンバー列：ローカルで自動除外確認済み' : 'My Number column: verified 0 stored in SQLite' }}</li>
+                  <li>✅ {{ lang === 'ja' ? 'マイナンバー列：ローカルで自動除外確認済み（番号法準拠）' : 'My Number column: verified 0 stored in SQLite (My Number Act)' }}</li>
                   <li>✅ {{ lang === 'ja' ? 'ライブHTTPセキュリティ検証：4/4 合格（未認証401・PIIマスク・SQLi防御）' : 'Live HTTP security probes: 4/4 GREEN (401 unauth, PII masked, SQLi blocked)' }}</li>
                   <li>✅ {{ lang === 'ja' ? 'ネットワーク範囲：役場LAN / Tailscaleプライベート網限定（三層分離準拠）' : 'Network boundary: Town Hall LAN / private Tailnet default' }}</li>
                 </ul>
                 <div class="approver-row">
                   <label>{{ lang === 'ja' ? '決裁者（承認者）：' : 'Approving Manager:' }}</label>
                   <input v-model="approverName" class="approver-input" :disabled="stampedLive" />
+                  <button type="button" class="btn btn-outline btn-sm print-hide" @click="printRingi">
+                    🖨️ {{ lang === 'ja' ? '稟議書を印刷' : 'Print Ringi' }}
+                  </button>
                 </div>
               </div>
 
               <div class="ringi-right">
-                <RingiStamp :stamped="stampedLive" :approver="approverName" />
+                <RingiStamp :stamped="stampedLive" :approver="approverName" qa-label="4/4合格" />
                 <button
                   v-if="!stampedLive"
                   class="btn btn-shuniku stamp-cta"
@@ -1187,7 +1215,7 @@ onMounted(async () => {
                   </div>
 
                   <div class="ringi-right">
-                    <RingiStamp :stamped="day2Stamped" :approver="approverName" />
+                    <RingiStamp :stamped="day2Stamped" :approver="approverName" qa-label="0件ロス" compact />
                     <button
                       v-if="!day2Stamped"
                       class="btn btn-shuniku stamp-cta"
@@ -1196,6 +1224,29 @@ onMounted(async () => {
                     >
                       💮 {{ lang === 'ja' ? '承認して本番反映' : 'Stamp 承認 & Apply' }}
                     </button>
+                  </div>
+                </div>
+
+                <!-- Live Split-Screen Mobile Phone Preview (Auto-Reloads on Apply & Rollback!) -->
+                <div class="phone-preview-section">
+                  <div class="stage-header-row">
+                    <h3>📱 {{ lang === 'ja' ? '現場スマホPWA リアルタイムプレビュー（変更・復元で自動更新）' : 'Live Field Phone PWA Preview (Auto-Reloads on Apply & Rollback)' }}</h3>
+                    <button class="btn btn-outline btn-sm" @click="showPhonePreview = !showPhonePreview">
+                      {{ showPhonePreview ? (lang === 'ja' ? '折りたたむ' : 'Hide Phone') : (lang === 'ja' ? 'スマホを表示' : 'Show Live Phone') }}
+                    </button>
+                  </div>
+                  <div v-if="showPhonePreview" class="phone-stage">
+                    <div class="phone-bezel">
+                      <div class="phone-notch">
+                        <span>{{ managedDetail.summary.slug }} · v{{ managedDetail.summary.version }}</span>
+                      </div>
+                      <iframe
+                        :key="`${managedDetail.summary.slug}-${phoneFrameKey}`"
+                        :src="`/a/${managedDetail.summary.slug}`"
+                        class="phone-iframe"
+                        title="Live Municipal PWA Preview"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -1263,6 +1314,9 @@ onMounted(async () => {
                   <template v-if="brainList.status?.pgliteStats">
                     · <strong>{{ brainList.status.pgliteStats.page_count }} pages</strong>
                     · <strong>{{ brainList.status.pgliteStats.chunk_count }} chunks</strong>
+                    <template v-if="brainList.status.pgliteStats.embedded_count > 0">
+                      (<strong>{{ brainList.status.pgliteStats.embedded_count }} pgvector embedded</strong>)
+                    </template>
                     · <strong>{{ brainList.status.pgliteStats.link_count }} [[wikilinks]]</strong>
                   </template>
                 </div>
@@ -1306,7 +1360,7 @@ onMounted(async () => {
             <!-- All 12+ Use Cases -->
             <h3 class="sub-title">🏛️ {{ lang === 'ja' ? '日本の自治体 実用ユースケース集（Markdownプレイブック）' : 'Japanese Municipal Practical Use Cases (Markdown Playbooks)' }}</h3>
             <div class="brain-cards-grid">
-              <button v-for="uc in brainList.useCases" :key="uc.slug" class="brain-doc-card" @click="openBrainDoc(uc.slug)">
+              <div v-for="uc in brainList.useCases" :key="uc.slug" class="brain-doc-card">
                 <div class="doc-badges">
                   <span class="badge badge-indigo">{{ uc.category }}</span>
                   <span v-if="uc.myNumberRisk" class="badge badge-red">My Number Risk</span>
@@ -1315,7 +1369,15 @@ onMounted(async () => {
                 <div class="doc-title">{{ uc.title }}</div>
                 <div class="doc-slug mono">[[{{ uc.slug }}]]</div>
                 <p class="doc-excerpt">{{ uc.excerpt }}</p>
-              </button>
+                <div class="doc-card-actions">
+                  <button class="btn btn-outline btn-sm" @click="openBrainDoc(uc.slug)">
+                    📖 {{ lang === 'ja' ? '詳細・グラフ' : 'Read & Graph' }}
+                  </button>
+                  <button class="btn btn-primary btn-sm" @click="launchFromBrainPlaybook(uc)">
+                    🚀 {{ lang === 'ja' ? 'これで作る' : 'Build' }}
+                  </button>
+                </div>
+              </div>
             </div>
 
             <!-- Markdown Reader Modal with Live GBrain Graph Traversal -->
@@ -2091,14 +2153,91 @@ onMounted(async () => {
   min-width: 280px;
 }
 
+.ringi-kicker-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1.5px solid #d5cab9;
+  padding-bottom: 5px;
+  margin-bottom: 8px;
+}
+
 .ringi-kicker {
   font-size: 12px;
   font-weight: 800;
   letter-spacing: 1px;
   color: #7c6f5d;
-  border-bottom: 1.5px solid #d5cab9;
-  padding-bottom: 4px;
-  margin-bottom: 8px;
+}
+
+.ringi-docno {
+  font-size: 11.5px;
+  color: #6b5e4e;
+}
+
+.phone-preview-section {
+  margin-top: 16px;
+  border-top: 1.5px solid var(--border);
+  padding-top: 14px;
+}
+
+.phone-stage {
+  display: flex;
+  justify-content: center;
+  padding: 12px 0 4px;
+}
+
+.phone-bezel {
+  width: 390px;
+  max-width: 100%;
+  border-radius: 32px;
+  border: 8px solid #1b2434;
+  background: #1b2434;
+  overflow: hidden;
+  box-shadow: 0 18px 40px -16px rgba(27, 42, 74, 0.4);
+}
+
+.phone-notch {
+  text-align: center;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #cbd5e1;
+  font-family: var(--font-mono);
+  background: #1b2434;
+}
+
+.phone-iframe {
+  width: 100%;
+  height: 540px;
+  border: none;
+  background: #faf7f2;
+  display: block;
+}
+
+.doc-card-actions {
+  margin-top: auto;
+  padding-top: 8px;
+  display: flex;
+  gap: 8px;
+}
+
+@media print {
+  .top-bar,
+  .mascot-stage,
+  .stepper,
+  .probes-grid,
+  .diff-card,
+  .live-launch-box,
+  .inspector-drawer,
+  .print-hide {
+    display: none !important;
+  }
+  .ringi-sheet {
+    border: 2px solid #000 !important;
+    box-shadow: none !important;
+  }
 }
 
 .ringi-title {

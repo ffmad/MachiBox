@@ -14,7 +14,8 @@
     "build": "vite build",
     "start": "node scripts/preflight.mjs && NODE_ENV=production node server/index.mjs",
     "verify": "node scripts/verify-e2e.mjs",
-    "brain:index": "node scripts/index-gbrain.mjs"
+    "brain:index": "node scripts/index-gbrain.mjs",
+    "brain:embed": "node scripts/embed-gbrain.mjs"
   },
   "dependencies": {
     "dotenv": "^16.4.7",

@@ -23,6 +23,12 @@ export function setRuntimeKeys(keys = {}) {
   }
 }
 
+let lastUsedProvider = '';
+
+export function getLastUsedProvider() {
+  return lastUsedProvider;
+}
+
 export function getActiveProviders() {
   const providers = [];
   if (runtimeKeys.GEMINI_API_KEY || process.env.GEMINI_API_KEY) providers.push('gemini');
@@ -148,7 +154,9 @@ async function tryLiveLLM(prompt, forceReplay = false) {
   for (const [name, fn] of order) {
     if (!getActiveProviders().includes(name)) continue;
     try {
-      return await fn(prompt);
+      const res = await fn(prompt);
+      lastUsedProvider = res.provider;
+      return res;
     } catch (err) {
       errors.push(`${name}: ${err.message}`);
     }

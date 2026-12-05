@@ -11,6 +11,7 @@ import { listBrainDocs, getGbrainStatus, queryBrain, getDocWithGraph } from './g
 import {
   setRuntimeKeys,
   getActiveProviders,
+  getLastUsedProvider,
   generateGuidedQuestions,
   compileCivicSpec,
   autoHardenSpec,
@@ -218,6 +219,7 @@ export function createServer(options = {}) {
               : { installed: false, serveActive: false },
           llm: {
             activeProviders: providers,
+            lastUsedProvider: getLastUsedProvider(),
             mode: forceReplayMode || providers.length === 0 ? 'replay' : 'live',
             forceReplay: forceReplayMode,
           },

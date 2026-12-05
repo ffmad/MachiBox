@@ -22,7 +22,14 @@ function hasGbrainBinary() {
 async function getClient() {
   if (!hasGbrainBinary()) return null;
   if (!gbrainClient) {
-    gbrainClient = createGBrainClient();
+    gbrainClient = createGBrainClient({
+      extraEnv: {
+        ...(process.env.GEMINI_API_KEY
+          ? { GEMINI_API_KEY: process.env.GEMINI_API_KEY, GOOGLE_GENERATIVE_AI_API_KEY: process.env.GEMINI_API_KEY }
+          : {}),
+        ...(process.env.OPENAI_API_KEY ? { OPENAI_API_KEY: process.env.OPENAI_API_KEY } : {}),
+      },
+    });
   }
   if (!gbrainReady) {
     await gbrainClient.ensureInitialized();

@@ -1,13 +1,18 @@
 <script setup>
 import { computed } from 'vue';
+
 /**
- * Authentic Japanese Vermilion Hanko Stamp (承認印) with spring-drop stamp animation!
- * Used on the Kairan / Ringi deploy gate ("We made bureaucracy's stamp the deploy gate").
+ * Authentic 3-slot Japanese Municipal Ringi / Kairan Approval Seal Grid (回覧・決裁欄):
+ *   1. 担当 (Drafter): Machibako AI (pre-stamped indigo)
+ *   2. 検証 (Security QA): 4/4 GREEN probes (pre-stamped matcha green)
+ *   3. 決裁 (Manager): Empty until the 50+ clerk slams the vermilion 承認 Hanko!
  */
 const props = defineProps({
   stamped: { type: Boolean, default: false },
   dateText: { type: String, default: '2026.12.05' },
-  approver: { type: String, default: '町役場 課長' },
+  approver: { type: String, default: '佐藤 課長' },
+  qaLabel: { type: String, default: '4/4合格' },
+  compact: { type: Boolean, default: false },
 });
 
 const shortApprover = computed(() =>
@@ -19,61 +24,146 @@ const shortApprover = computed(() =>
 </script>
 
 <template>
-  <div class="hanko-box" :class="{ stamped }">
-    <div class="hanko-slot-label">決裁印 / Approval</div>
-    <div class="hanko-circle-frame">
-      <Transition name="stamp-drop">
-        <div v-if="stamped" class="hanko-seal" aria-label="承認 Approved">
-          <span class="seal-top">承認</span>
-          <span class="seal-date">{{ dateText }}</span>
-          <span class="seal-name">{{ shortApprover }}</span>
+  <div class="ringi-seal-grid" :class="{ compact }">
+    <!-- Slot 1: Drafter (Machibako) -->
+    <div class="seal-col">
+      <div class="seal-head">起案 / Draft</div>
+      <div class="seal-cell">
+        <div class="mini-seal indigo">
+          <span>起案</span>
+          <small>まちばこ</small>
         </div>
-        <div v-else class="hanko-empty">未押印</div>
-      </Transition>
+      </div>
+    </div>
+
+    <!-- Slot 2: Automated Security / Shadow QA -->
+    <div class="seal-col">
+      <div class="seal-head">検証 / QA</div>
+      <div class="seal-cell">
+        <div class="mini-seal matcha">
+          <span>検証済</span>
+          <small>{{ qaLabel }}</small>
+        </div>
+      </div>
+    </div>
+
+    <!-- Slot 3: Human Manager Final Approval (承認) -->
+    <div class="seal-col final">
+      <div class="seal-head final-head">決裁 / Approve</div>
+      <div class="seal-cell">
+        <Transition name="stamp-drop">
+          <div v-if="stamped" class="hanko-seal" aria-label="承認 Approved">
+            <span class="seal-top">承認</span>
+            <span class="seal-date">{{ dateText }}</span>
+            <span class="seal-name">{{ shortApprover }}</span>
+          </div>
+          <div v-else class="hanko-empty">未押印</div>
+        </Transition>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.hanko-box {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  border: 1.5px solid #8a7f70;
+.ringi-seal-grid {
+  display: inline-grid;
+  grid-template-columns: repeat(3, 88px);
+  border: 2px solid #7d7263;
   border-radius: 8px;
   background: #fffdf9;
-  width: 112px;
   overflow: hidden;
+  box-shadow: 0 2px 8px rgba(27, 42, 74, 0.08);
 }
 
-.hanko-slot-label {
-  width: 100%;
+.ringi-seal-grid.compact {
+  grid-template-columns: repeat(3, 82px);
+}
+
+.seal-col {
+  display: flex;
+  flex-direction: column;
+  border-right: 1.5px solid #9d9282;
+}
+
+.seal-col:last-child {
+  border-right: none;
+}
+
+.seal-head {
   text-align: center;
-  font-size: 11px;
-  font-weight: 700;
-  padding: 3px 4px;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 4px 2px;
   background: #f2ece1;
-  border-bottom: 1.5px solid #8a7f70;
+  border-bottom: 1.5px solid #9d9282;
   color: #4b4338;
+  white-space: nowrap;
 }
 
-.hanko-circle-frame {
-  width: 96px;
-  height: 96px;
+.final-head {
+  background: #fdece9;
+  color: #8f2214;
+}
+
+.seal-cell {
+  height: 88px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+
+.mini-seal {
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  border: 2px solid;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  line-height: 1.15;
+  transform: rotate(-4deg);
+  font-weight: 800;
+}
+
+.mini-seal span {
+  font-size: 13px;
+}
+
+.mini-seal small {
+  font-size: 9.5px;
+  margin-top: 2px;
+}
+
+.mini-seal.indigo {
+  border-color: #2b4578;
+  color: #2b4578;
+  background: rgba(43, 69, 120, 0.05);
+}
+
+.mini-seal.matcha {
+  border-color: #1d6f42;
+  color: #1d6f42;
+  background: rgba(29, 111, 66, 0.06);
+}
+
+.hanko-empty {
+  font-size: 12.5px;
+  color: #a99f91;
+  font-weight: 800;
+  border: 1.5px dashed #cfc5b6;
+  width: 66px;
+  height: 66px;
+  border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
-.hanko-empty {
-  font-size: 13px;
-  color: #a99f91;
-  font-weight: 700;
-}
-
 .hanko-seal {
-  width: 82px;
-  height: 82px;
+  width: 76px;
+  height: 76px;
   border-radius: 50%;
   border: 3.5px solid #c83e2b;
   color: #c83e2b;
@@ -81,48 +171,50 @@ const shortApprover = computed(() =>
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  line-height: 1.1;
-  transform: rotate(-7deg);
-  background: radial-gradient(circle, rgba(200, 62, 43, 0.08) 0%, rgba(200, 62, 43, 0.02) 70%);
+  line-height: 1.08;
+  transform: rotate(-8deg);
+  background: radial-gradient(circle, rgba(200, 62, 43, 0.1) 0%, rgba(200, 62, 43, 0.02) 70%);
   box-shadow: inset 0 0 0 1.5px rgba(200, 62, 43, 0.35);
 }
 
 .seal-top {
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 900;
   letter-spacing: 2px;
 }
 
 .seal-date {
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 800;
   border-top: 1px solid #c83e2b;
   border-bottom: 1px solid #c83e2b;
-  padding: 1px 4px;
+  padding: 1px 3px;
   margin: 2px 0;
 }
 
 .seal-name {
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 800;
 }
 
 .stamp-drop-enter-active {
-  animation: stamp-slam 0.42s cubic-bezier(0.22, 1.4, 0.36, 1) forwards;
+  animation: stamp-slam 0.46s cubic-bezier(0.22, 1.45, 0.36, 1) forwards;
 }
 
 @keyframes stamp-slam {
   0% {
     opacity: 0;
-    transform: scale(2.2) rotate(-18deg);
+    transform: scale(2.35) rotate(-20deg);
   }
-  65% {
+  60% {
     opacity: 1;
-    transform: scale(0.92) rotate(-5deg);
+    transform: scale(0.9) rotate(-5deg);
+    box-shadow: 0 0 0 10px rgba(200, 62, 43, 0.18), inset 0 0 0 1.5px rgba(200, 62, 43, 0.35);
   }
   100% {
     opacity: 1;
-    transform: scale(1) rotate(-7deg);
+    transform: scale(1) rotate(-8deg);
+    box-shadow: 0 0 0 0 rgba(200, 62, 43, 0), inset 0 0 0 1.5px rgba(200, 62, 43, 0.35);
   }
 }
 </style>
