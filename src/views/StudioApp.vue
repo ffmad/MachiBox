@@ -1155,7 +1155,7 @@ onMounted(async () => {
                 :class="{ active: selectedAppSlug === a.slug }"
                 @click="loadManagedApp(a.slug)"
               >
-                <strong>{{ a.titleJa }}</strong>
+                <strong>{{ lang === 'ja' ? a.titleJa : a.titleEn }}</strong>
                 <span class="badge" :class="a.status === 'live' ? 'badge-green' : 'badge-amber'">
                   v{{ a.version }} · {{ a.status.toUpperCase() }}
                 </span>
@@ -1177,7 +1177,7 @@ onMounted(async () => {
                   <div class="manage-stats">
                     <div><strong>{{ lang === 'ja' ? '承認者：' : 'Approved by:' }}</strong> {{ managedDetail.summary.approverName || '—' }}</div>
                     <div><strong>{{ lang === 'ja' ? '最終SQLiteバックアップ：' : 'Last SQLite Snapshot:' }}</strong> {{ managedDetail.summary.lastBackupAt?.slice(0, 19).replace('T', ' ') || '—' }}</div>
-                    <div><strong>{{ lang === 'ja' ? '職員PIN認証：' : 'Clerk PIN Auth:' }}</strong> <span class="badge badge-green">🔒 SHA-256 ハッシュ保護（API非露出）</span></div>
+                    <div><strong>{{ lang === 'ja' ? '職員PIN認証：' : 'Clerk PIN Auth:' }}</strong> <span class="badge badge-green">{{ lang === 'ja' ? '🔒 レート制限＆API非露出保護' : '🔒 Rate-Limited & Never in Public API' }}</span></div>
                     <div class="url-pill mono">{{ managedDetail.appUrl }}</div>
                     <div class="live-btn-row">
                       <a :href="`/a/${managedDetail.summary.slug}`" target="_blank" class="btn btn-primary btn-sm">
@@ -1207,9 +1207,15 @@ onMounted(async () => {
                 </p>
 
                 <div class="preset-chips">
-                  <button class="chip-btn" @click="day2Request = '車椅子介助（needs wheelchair）列を追加して'">♿ 車椅子介助を追加</button>
-                  <button class="chip-btn" @click="day2Request = '指定避難所（assigned shelter）列を追加して'">🏫 指定避難所を追加</button>
-                  <button class="chip-btn" @click="day2Request = '避難優先度（priority level）列を追加して'">🚨 避難優先度を追加</button>
+                  <button class="chip-btn" @click="day2Request = lang === 'ja' ? '車椅子介助（needs wheelchair）列を追加して' : 'Add column: needs wheelchair assistance'">
+                    ♿ {{ lang === 'ja' ? '車椅子介助を追加' : 'Add Wheelchair Assistance' }}
+                  </button>
+                  <button class="chip-btn" @click="day2Request = lang === 'ja' ? '指定避難所（assigned shelter）列を追加して' : 'Add column: assigned evacuation shelter'">
+                    🏫 {{ lang === 'ja' ? '指定避難所を追加' : 'Add Assigned Shelter' }}
+                  </button>
+                  <button class="chip-btn" @click="day2Request = lang === 'ja' ? '避難優先度（priority level）列を追加して' : 'Add column: evacuation priority level'">
+                    🚨 {{ lang === 'ja' ? '避難優先度を追加' : 'Add Evacuation Priority' }}
+                  </button>
                 </div>
 
                 <div class="day2-input-row">
