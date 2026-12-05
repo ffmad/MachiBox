@@ -3,7 +3,7 @@ node_modules/
 .env.*
 !.env.example
 dist/
-data/
+/data/
 runtime/
 *.sqlite
 *.sqlite-shm

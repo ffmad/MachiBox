@@ -914,12 +914,12 @@ onUnmounted(() => {
     <header class="pwa-header">
       <div class="pwa-header-inner">
         <div class="header-left">
-          <a href="/" class="crest-link" :title="lang === 'ja' ? 'アプリ一覧へ戻る' : 'Back to Town Apps'">
+          <a href="/studio" class="crest-link" :title="lang === 'ja' ? 'アプリ一覧へ戻る' : 'Back to Town Apps'">
             <img :src="appLogoUrl" :alt="spec?.titleJa || slug" class="pwa-app-logo" />
           </a>
           <div class="header-titles">
             <div class="pwa-kicker">
-              <a href="/" class="back-link">{{ lang === 'ja' ? townInfo.nameJa : townInfo.nameEn }}</a>
+              <a href="/studio" class="back-link">{{ lang === 'ja' ? townInfo.nameJa : townInfo.nameEn }}</a>
               <span class="sep">/</span>
               <span>{{ lang === 'ja' ? (spec?.departmentJa || '役場') : (spec?.departmentEn || 'Town Hall') }}</span>
             </div>
@@ -1323,7 +1323,7 @@ onUnmounted(() => {
         <p v-if="pausedState.pausedBy" class="paused-meta">
           {{ lang === 'ja' ? `停止操作：${pausedState.pausedBy}` : `Paused by: ${pausedState.pausedBy}` }}
         </p>
-        <a href="/" class="btn btn-secondary btn-sm" style="margin-top: 10px">
+        <a href="/studio" class="btn btn-secondary btn-sm" style="margin-top: 10px">
           {{ lang === 'ja' ? '管理画面（MachiBox）へ戻る' : 'Back to MachiBox Studio' }}
         </a>
       </div>

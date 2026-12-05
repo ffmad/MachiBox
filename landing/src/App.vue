@@ -62,7 +62,19 @@ function handleVerified(email) {
 }
 
 function quickVerifyDemo() {
-  verifiedEmail.value = 'tanaka@town.sakuragawa.lg.jp';
+  verifiedEmail.value = 'sato.k@niseko.lg.jp';
+}
+
+async function connectToNisekoStudio() {
+  try {
+    await fetch('/api/auth/login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'sato.k@niseko.lg.jp', pin: '8888' }),
+    });
+  } catch {}
+  window.location.href = '/studio';
 }
 
 function jumpToInstall() {
@@ -145,10 +157,10 @@ onBeforeUnmount(() => {
             <span class="lang-full">{{ t.langSwitch }}</span>
             <span class="lang-short">{{ lang === 'ja' ? 'EN' : 'JP' }}</span>
           </button>
-          <a href="#install" class="header-cta">
-            <CivicIcon name="download" :size="15" />
-            <span>{{ t.navCta }}</span>
-          </a>
+          <button type="button" class="header-cta" @click="connectToNisekoStudio">
+            <CivicIcon name="arrow-right" :size="15" />
+            <span>{{ lang === 'ja' ? 'ニセコ町へ接続' : 'Connect to Niseko' }}</span>
+          </button>
         </div>
       </div>
     </header>
@@ -365,6 +377,8 @@ onBeforeUnmount(() => {
   gap: 6px;
   min-height: 40px;
   padding: 0 16px;
+  border: 0;
+  cursor: pointer;
   border-radius: 999px;
   background: var(--ink-strong);
   color: #ffffff;

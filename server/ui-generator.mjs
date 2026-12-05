@@ -659,7 +659,7 @@ export function buildMachiBoxBridgeScript(slug) {
       }
     },
     goHome() {
-      if (window.top) window.top.location.href = '/';
+      if (window.top) window.top.location.href = '/studio';
     },
     toggleClassic() {
       if (!postParent({ type: 'toggle-classic' })) {

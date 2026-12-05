@@ -19,8 +19,9 @@ const errorMsg = ref('');
 const codeFocus = ref(null);
 const doneFocus = ref(null);
 
-const DEMO_EMAIL = 'tanaka@town.sakuragawa.lg.jp';
+const DEMO_EMAIL = 'sato.k@niseko.lg.jp';
 const DEMO_CODE = '641205';
+const connecting = ref(false);
 
 const isVerified = computed(() => Boolean(props.verifiedEmail));
 
@@ -62,9 +63,21 @@ async function confirmCode() {
         : 'Enter the 6-digit verification code (demo code: 641205).';
     return;
   }
-  emit('verified', email.value || DEMO_EMAIL);
-  await nextTick();
-  doneFocus.value?.focus();
+  const targetEmail = email.value || DEMO_EMAIL;
+  connecting.value = true;
+  try {
+    // Establish real Niseko Town Hall demo session cookie when connecting with Niseko demo account
+    await fetch('/api/auth/login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'sato.k@niseko.lg.jp', pin: '8888' }),
+    }).catch(() => {});
+  } finally {
+    connecting.value = false;
+  }
+  emit('verified', targetEmail);
+  window.location.href = '/studio';
 }
 
 function autoFillCode() {
@@ -83,10 +96,10 @@ function autoFillCode() {
           <p class="done-email">{{ verifiedEmail }}</p>
         </div>
       </div>
-      <button type="button" class="done-cta" @click="emit('jumpInstall')">
-        <span>{{ copy.verifiedAction }}</span>
+      <a href="/studio" class="done-cta">
+        <span>{{ lang === 'ja' ? 'ニセコ町役場を開く' : 'Open Niseko Town Hall' }}</span>
         <CivicIcon name="arrow-right" :size="16" />
-      </button>
+      </a>
     </div>
 
     <form v-else-if="step === 'email'" class="verify-form" novalidate @submit.prevent="submitEmail">

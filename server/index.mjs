@@ -269,13 +269,15 @@ function getEffectiveAppBaseUrl(req, boundPort = PORT) {
   return `http://${detectLanIp()}:${boundPort}`;
 }
 
-function setSecurityHeaders(res, isStatic = false) {
+function setSecurityHeaders(res, isStatic = false, { allowFonts = false } = {}) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  // Zero-egress CSP: only talks to itself (Mac Mini box), no third-party scripts or trackers!
+  // Zero-egress CSP for Studio & municipal apps; allow Google Fonts only on public marketing landing page
+  const styleSrc = allowFonts ? "'self' 'unsafe-inline' https://fonts.googleapis.com" : "'self' 'unsafe-inline'";
+  const fontSrc = allowFonts ? "'self' data: https://fonts.gstatic.com" : "'self' data:";
   const csp = isStatic
-    ? "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:"
+    ? `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src ${styleSrc}; img-src 'self' data: blob:; connect-src 'self'; font-src ${fontSrc}`
     : "default-src 'self'; connect-src 'self'";
   res.setHeader('Content-Security-Policy', csp);
 }
@@ -359,6 +361,7 @@ const SAMPLES = {
 
 export function createServer(options = {}) {
   const distDir = path.resolve(process.cwd(), 'dist');
+  const landingDistDir = path.resolve(process.cwd(), 'landing/dist');
   const publicDir = path.resolve(process.cwd(), 'public');
   let activePort = Number(options.port || process.env.PORT || PORT);
 
@@ -1484,10 +1487,20 @@ export function createServer(options = {}) {
         });
       }
 
-      // === Static Assets (public/ and dist/ SPA fallback with Server-Side Dynamic PWA Manifest!) ===
+      // === Public Landing Page at `/` (machibox.jp) & Static Assets ===
+      const landingIndexPath = path.join(landingDistDir, 'index.html');
+      if (method === 'GET' && pathname === '/' && fs.existsSync(landingIndexPath)) {
+        setSecurityHeaders(res, true, { allowFonts: true });
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+        fs.createReadStream(landingIndexPath).pipe(res);
+        return;
+      }
+
+      // === Static Assets (landing/dist, dist/, and public/) + Studio (/studio) & App (/a/:slug) SPA ===
       const rel = pathname.replace(/^\/+/, '');
       if (rel && !rel.includes('..')) {
         if (serveFile(res, path.join(distDir, rel))) return;
+        if (serveFile(res, path.join(landingDistDir, rel))) return;
         if (serveFile(res, path.join(publicDir, rel))) return;
       }
       const indexPath = path.join(distDir, 'index.html');

@@ -9,6 +9,7 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
+    assetsDir: 'landing-assets',
     emptyOutDir: true,
   },
 });
