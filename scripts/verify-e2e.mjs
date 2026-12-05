@@ -67,7 +67,7 @@ try {
   assert.equal(imp.data.blockedColumns.length, 1);
   assert.equal(imp.data.blockedColumns[0].validCheckDigitCount, 20);
   assert.equal(findEmbeddedMyNumbers(JSON.stringify(imp.data.stats.rawPreviewRows)).length, 0, 'rawPreviewRows must NOT leak plaintext My Numbers');
-  console.log(`[PASS 1/8] Kami-Excel parsed locally: 20 rows, ${imp.data.stats.warekiConvertedCount} 和暦→ISO, ${imp.data.stats.dittoFilledCount} 〃 filled, My Number REFUSED & redacted from previews.`);
+  console.log(`[PASS 1/9] Kami-Excel parsed locally: 20 rows, ${imp.data.stats.warekiConvertedCount} 和暦→ISO, ${imp.data.stats.dittoFilledCount} 〃 filled, My Number REFUSED & redacted from previews.`);
 
   // 2. Guided questions + GBrain PGLite query
   const q = await post('/api/factory/questions', {
@@ -76,7 +76,7 @@ try {
   });
   assert.equal(q.status, 200);
   assert.equal(q.data.questions.length, 3);
-  console.log(`[PASS 2/8] Guided 3-question wizard + GBrain query (${q.data.brainContext.engine}).`);
+  console.log(`[PASS 2/9] Guided 3-question wizard + GBrain query (${q.data.brainContext.engine}).`);
 
   // 3. Provision unhardened staging draft -> verify 0 My Numbers on disk (meta.json + prod.sqlite) & Ringi staging 403 block!
   const prov = await post('/api/factory/provision', {
@@ -92,7 +92,7 @@ try {
   assert.equal(findEmbeddedMyNumbers(metaDisk).length, 0, 'ZERO plaintext My Numbers allowed in meta.json on disk');
   const stagingBlocked = await get(`/api/apps/${slug}/public/records`);
   assert.equal(stagingBlocked.status, 403, 'Unapproved staging app must refuse normal live traffic with HTTP 403');
-  console.log(`[PASS 3/8] Provisioned "${slug}": 0 My Numbers on disk (prod.sqlite + meta.json), staging blocked with HTTP 403 before Ringi 承認.`);
+  console.log(`[PASS 3/9] Provisioned "${slug}": 0 My Numbers on disk (prod.sqlite + meta.json), staging blocked with HTTP 403 before Ringi 承認.`);
 
   // 4. Real 6-Probe HTTP Red-Team MUST fail RED on unhardened draft!
   const redBefore = await post(`/api/factory/redteam/${slug}`);
@@ -103,13 +103,13 @@ try {
     const pr = redBefore.data.probes.find((p) => p.id === id);
     assert.equal(pr.pass, false, `Expected ${id} to fail RED on raw draft`);
   }
-  console.log(`[PASS 4/8] 6-probe Red-Team caught real failures on raw draft (${redBefore.data.passedCount}/6 passed: AUTH_BYPASS, PII_LEAK, SEARCH_ORACLE, PIN_BRUTE_FORCE caught).`);
+  console.log(`[PASS 4/9] 6-probe Red-Team caught real failures on raw draft (${redBefore.data.passedCount}/6 passed: AUTH_BYPASS, PII_LEAK, SEARCH_ORACLE, PIN_BRUTE_FORCE caught).`);
 
   // 5. Auto-Harden -> Re-run all 6 live HTTP probes -> MUST PASS 6/6 GREEN!
   const hardened = await post(`/api/factory/harden/${slug}`);
   assert.equal(hardened.status, 200);
   assert.equal(hardened.data.afterReport.allPassed, true, `Expected 6/6 GREEN, got: ${JSON.stringify(hardened.data.afterReport.probes.filter(p => !p.pass))}`);
-  console.log(`[PASS 5/8] Auto-Harden patched civic-spec.json -> ALL 6/6 live HTTP probes GREEN (401 unauth, 0 PII/PIN leaks, 0 search oracle, 429 brute-force lockout, audit.sqlite append).`);
+  console.log(`[PASS 5/9] Auto-Harden patched civic-spec.json -> ALL 6/6 live HTTP probes GREEN (401 unauth, 0 PII/PIN leaks, 0 search oracle, 429 brute-force lockout, audit.sqlite append).`);
 
   // 6. Ringi / Kairan Approval Gate (Requires SEPARATE Manager PIN 8888, rejects Clerk PIN 2026!)
   const forgedApprove = await post(`/api/factory/approve/${slug}`, {}, { 'X-Manager-Pin': '2026' });
